@@ -5,7 +5,7 @@ interface HitLog {
   id: number;
   boardTs: number;
   intervalMs: number | null;
-  judgement: 'PERFECT' | 'GREAT' | 'GOOD';
+  judgement: string;
 }
 
 export default function App() {
@@ -56,14 +56,7 @@ export default function App() {
         const intervalMs = prevTs !== null ? boardTs - prevTs : null;
         lastBoardTsRef.current = boardTs;
 
-        // 간이 박자 판정 (데모용: 120 BPM = 500ms 기준 오차)
-        let judgement: HitLog['judgement'] = 'PERFECT';
-        if (intervalMs !== null) {
-          const beatDiff = Math.abs((intervalMs % 500) - 250);
-          const offBeat = 250 - beatDiff; // 0에 가까울수록 정박
-          if (offBeat > 80) judgement = 'GOOD';
-          else if (offBeat > 35) judgement = 'GREAT';
-        }
+        const judgement = data; 
 
         setCombo((c) => c + 1);
         setLastFlash(judgement);
