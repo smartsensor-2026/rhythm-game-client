@@ -1,22 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWebRTCBridge } from './hooks/useWebRTCBridge';
+import {
+  detectTriggeredPins,
+  parsePinJson,
+  type PinStateMap,
+} from './utils/PinParser.ts';
 
-interface HitLog {
+interface PacketLog {
   id: number;
-  boardTs: number;
+  receivedAt: number;
   intervalMs: number | null;
-  judgement: string;
+  rawJson: string;
+  triggeredPins: string[];
 }
 
 export default function App() {
   const [roomInput, setRoomInput] = useState('');
   const [combo, setCombo] = useState(0);
+  const [currentPins, setCurrentPins] = useState<PinStateMap>({});
   const [lastFlash, setLastFlash] = useState<string | null>(null);
-  const [logs, setLogs] = useState<HitLog[]>([]);
+  const [logs, setLogs] = useState<PacketLog[]>([]);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const lastBoardTsRef = useRef<number | null>(null);
-  const hitIdRef = useRef(0);
+  const prevPinsRef = useRef<PinStateMap | null>(null);
+  const lastTriggerTsRef = useRef<number | null>(null);
+  const logIdRef = useRef(0);
 
   // 모바일 브라우저 오디오 잠금 해제 및 초저지연 신디사이저 타격음
   const playHitSound = useCallback(() => {
@@ -48,23 +56,38 @@ export default function App() {
 
   const handleIncoming = useCallback(
     (data: string, channel: 'fast' | 'reliable') => {
-      if (channel === 'fast' && data.startsWith('H:')) {
+      if (channel !== 'fast') return;
+
+      const parsed = parsePinJson(data);
+      if (!parsed) return;
+
+      const now = Date.now();
+      const triggeredPins = detectTriggeredPins(prevPinsRef.current, parsed);
+
+      prevPinsRef.current = parsed;
+      setCurrentPins(parsed);
+
+      // 디지털 핀이 1 -> 0으로 떨어진 순간 타격 처리
+      if (triggeredPins.length > 0) {
         playHitSound();
-
-        const boardTs = Number(data.slice(2));
-        const prevTs = lastBoardTsRef.current;
-        const intervalMs = prevTs !== null ? boardTs - prevTs : null;
-        lastBoardTsRef.current = boardTs;
-
-        const judgement = data; 
-
         setCombo((c) => c + 1);
-        setLastFlash(judgement);
-        setLogs((prev) => [
-          { id: ++hitIdRef.current, boardTs, intervalMs, judgement },
-          ...prev.slice(0, 14),
-        ]);
+        setLastFlash(`HIT (${triggeredPins.join(', ')})`);
       }
+
+      const prevTs = lastTriggerTsRef.current;
+      const intervalMs = prevTs !== null ? now - prevTs : null;
+      lastTriggerTsRef.current = now;
+
+      setLogs((prev) => [
+        {
+          id: ++logIdRef.current,
+          receivedAt: now,
+          intervalMs,
+          rawJson: data,
+          triggeredPins,
+        },
+        ...prev.slice(0, 19),
+      ]);
     },
     [playHitSound]
   );
@@ -82,7 +105,6 @@ export default function App() {
 
   const handleConnect = (e: React.FormEvent) => {
     e.preventDefault();
-    // 사용자 제스처 시점에 AudioContext 미리 활성화
     if (!audioCtxRef.current) {
       audioCtxRef.current = new AudioContext();
     }
@@ -93,7 +115,7 @@ export default function App() {
   return (
     <div style={styles.container}>
       <header style={styles.header}>
-        <h1 style={styles.title}>UNO Q RHYTHM P2P</h1>
+        <h1 style={styles.title}>UNO Q PIN MONITOR</h1>
         <span style={{ ...styles.badge, backgroundColor: statusColor(status) }}>
           {status.toUpperCase()}
         </span>
@@ -127,13 +149,37 @@ export default function App() {
           <div
             style={{
               ...styles.hitZone,
-              transform: lastFlash ? 'scale(1.03)' : 'scale(1)',
+              transform: lastFlash ? 'scale(1.02)' : 'scale(1)',
               borderColor: lastFlash ? '#38bdf8' : '#334155',
             }}
           >
-            <div style={styles.comboLabel}>COMBO</div>
+            <div style={styles.comboLabel}>TRIGGER COUNT</div>
             <div style={styles.comboValue}>{combo}</div>
-            <div style={styles.judgeText}>{lastFlash ?? 'READY'}</div>
+            <div style={styles.judgeText}>{lastFlash ?? 'MONITORING'}</div>
+          </div>
+
+          {/* 실시간 핀별 상태 그리드 */}
+          <div style={styles.pinGrid}>
+            {Object.entries(currentPins).length === 0 ? (
+              <div style={styles.emptyLog}>핀 데이터 대기 중...</div>
+            ) : (
+              Object.entries(currentPins).map(([pin, value]) => {
+                const isLow = pin.startsWith('D') && value === 0;
+                return (
+                  <div
+                    key={pin}
+                    style={{
+                      ...styles.pinCard,
+                      borderColor: isLow ? '#38bdf8' : '#334155',
+                      backgroundColor: isLow ? '#0c4a6e' : '#1e293b',
+                    }}
+                  >
+                    <div style={styles.pinName}>{pin}</div>
+                    <div style={styles.pinVal}>{value}</div>
+                  </div>
+                );
+              })
+            )}
           </div>
 
           <div style={styles.controls}>
@@ -141,11 +187,11 @@ export default function App() {
               onClick={() => {
                 setCombo(0);
                 setLogs([]);
-                lastBoardTsRef.current = null;
+                lastTriggerTsRef.current = null;
               }}
               style={styles.subButton}
             >
-              콤보 초기화
+              초기화
             </button>
             <button
               onClick={() => send('PING', 'reliable')}
@@ -158,17 +204,24 @@ export default function App() {
             </button>
           </div>
 
+          {/* 원시 JSON 스트림 로그 */}
           <div style={styles.logBox}>
-            <div style={styles.logHeader}>수신 패킷 로그 (UDP Fast Channel)</div>
+            <div style={styles.logHeader}>수신 JSON 로그 (UDP Fast Channel)</div>
             {logs.length === 0 ? (
-              <div style={styles.emptyLog}>충격 센서를 두드려 보세요...</div>
+              <div style={styles.emptyLog}>수신된 JSON 패킷이 없습니다...</div>
             ) : (
               logs.map((item) => (
-                <div key={item.id} style={styles.logRow}>
-                  <span>#{item.id}</span>
-                  <span>{item.judgement}</span>
-                  <span>
-                    {item.intervalMs !== null ? `+${item.intervalMs}ms` : 'FIRST HIT'}
+                <div
+                  key={item.id}
+                  style={{
+                    ...styles.logRow,
+                    color: item.triggeredPins.length > 0 ? '#38bdf8' : '#cbd5e1',
+                  }}
+                >
+                  <span style={styles.logId}>#{item.id}</span>
+                  <span style={styles.logJson}>{item.rawJson}</span>
+                  <span style={styles.logTime}>
+                    {item.intervalMs !== null ? `+${item.intervalMs}ms` : 'INIT'}
                   </span>
                 </div>
               ))
@@ -202,7 +255,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '20px',
     display: 'flex',
     flexDirection: 'column',
-    gap: '16px',
+    gap: '14px',
     maxWidth: '480px',
     margin: '0 auto',
   },
@@ -255,17 +308,40 @@ const styles: Record<string, React.CSSProperties> = {
     backgroundColor: '#1e293b',
     border: '2px solid #334155',
     borderRadius: '16px',
-    padding: '32px 20px',
+    padding: '20px',
     textAlign: 'center',
     transition: 'transform 0.06s ease-out, border-color 0.06s ease-out',
   },
   comboLabel: { fontSize: '12px', color: '#94a3b8', letterSpacing: '0.15em' },
-  comboValue: { fontSize: '64px', fontWeight: 900, lineHeight: 1.1 },
+  comboValue: { fontSize: '48px', fontWeight: 900, lineHeight: 1.1 },
   judgeText: {
-    marginTop: '8px',
-    fontSize: '18px',
+    marginTop: '6px',
+    fontSize: '15px',
     fontWeight: 700,
     color: '#38bdf8',
+  },
+  pinGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(3, 1fr)',
+    gap: '8px',
+  },
+  pinCard: {
+    border: '1px solid #334155',
+    borderRadius: '10px',
+    padding: '10px',
+    textAlign: 'center',
+    transition: 'background-color 0.1s ease, border-color 0.1s ease',
+  },
+  pinName: {
+    fontSize: '12px',
+    fontWeight: 700,
+    color: '#94a3b8',
+  },
+  pinVal: {
+    fontSize: '20px',
+    fontWeight: 800,
+    fontFamily: 'monospace',
+    marginTop: '2px',
   },
   controls: { display: 'flex', gap: '8px' },
   subButton: {
@@ -292,16 +368,29 @@ const styles: Record<string, React.CSSProperties> = {
     backgroundColor: '#1e293b',
     borderRadius: '12px',
     padding: '14px',
-    fontSize: '13px',
+    fontSize: '12px',
     fontFamily: 'monospace',
     overflowY: 'auto',
   },
   logHeader: { color: '#94a3b8', marginBottom: '8px', fontWeight: 700 },
-  emptyLog: { color: '#64748b', padding: '16px 0', textAlign: 'center' },
+  emptyLog: {
+    gridColumn: '1 / -1',
+    color: '#64748b',
+    padding: '12px 0',
+    textAlign: 'center',
+  },
   logRow: {
     display: 'flex',
     justifyContent: 'space-between',
+    gap: '8px',
     padding: '6px 0',
     borderBottom: '1px solid #0f172a',
   },
+  logId: { color: '#64748b', flexShrink: 0 },
+  logJson: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  logTime: { color: '#64748b', flexShrink: 0 },
 };
