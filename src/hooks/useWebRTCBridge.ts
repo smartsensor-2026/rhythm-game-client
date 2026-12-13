@@ -228,33 +228,85 @@ export function useWebRTCBridge(
         return;
       }
 
+      let hasCandidate = Boolean(
+        pc.localDescription?.sdp?.includes('a=candidate:')
+      );
+      let settleTimer: ReturnType<typeof setTimeout> | undefined;
+
       const cleanup = () => {
         clearTimeout(timer);
+        if (settleTimer !== undefined) {
+          clearTimeout(settleTimer);
+        }
         pc.removeEventListener(
           'icegatheringstatechange',
-          check
+          checkState
+        );
+        pc.removeEventListener(
+          'icecandidate',
+          onIceCandidate
         );
       };
 
-      const check = () => {
+      const finishIfComplete = () => {
         if (pc.iceGatheringState === 'complete') {
           cleanup();
           resolve();
+          return true;
+        }
+        return false;
+      };
+
+      const checkState = () => {
+        finishIfComplete();
+      };
+
+      const onIceCandidate = (event: RTCPeerConnectionIceEvent) => {
+        if (event.candidate === null) {
+          cleanup();
+          resolve();
+          return;
+        }
+
+        if (!hasCandidate) {
+          hasCandidate = true;
+          const settleDelay = Math.min(timeout, 2000);
+          settleTimer = setTimeout(() => {
+            cleanup();
+            resolve();
+          }, settleDelay);
         }
       };
 
       const timer = setTimeout(() => {
         cleanup();
-        reject(new Error('ICE gathering timed out'));
+        const gathered =
+          hasCandidate ||
+          Boolean(pc.localDescription?.sdp?.includes('a=candidate:'));
+        if (gathered) {
+          resolve();
+        } else {
+          reject(new Error('ICE gathering timed out'));
+        }
       }, timeout);
 
       pc.addEventListener(
         'icegatheringstatechange',
-        check
+        checkState
+      );
+      pc.addEventListener(
+        'icecandidate',
+        onIceCandidate
       );
 
       // 이벤트 등록 직전 상태가 변경되었을 가능성 확인
-      check();
+      if (!finishIfComplete() && hasCandidate) {
+        const settleDelay = Math.min(timeout, 2000);
+        settleTimer = setTimeout(() => {
+          cleanup();
+          resolve();
+        }, settleDelay);
+      }
     });
   }, []);
 
