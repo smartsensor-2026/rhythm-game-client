@@ -451,8 +451,15 @@ export function useWebRTCBridge(
 
       // 6. Remote Offer 설정
       try {
+        const remoteSdp = offerData.sdp as RTCSessionDescriptionInit;
+        const remoteCandidates = (remoteSdp.sdp ?? '')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => l.startsWith('a=candidate:'));
+        console.info('[WebRTC] Remote offer candidates:', remoteCandidates);
+
         await pc.setRemoteDescription(
-          new RTCSessionDescription(offerData.sdp as RTCSessionDescriptionInit)
+          new RTCSessionDescription(remoteSdp)
         );
       } catch (cause) {
         throw {
@@ -510,6 +517,12 @@ export function useWebRTCBridge(
           cause: new Error('Missing local SDP'),
         };
       }
+
+      const localCandidates = pc.localDescription.sdp
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith('a=candidate:'));
+      console.info('[WebRTC] Local answer candidates:', localCandidates);
 
       // 10. Answer 전송
       let answerResponse;
