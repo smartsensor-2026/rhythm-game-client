@@ -142,7 +142,7 @@ export default function App() {
               {status === 'connecting' ? '연결 중...' : 'P2P 연결'}
             </button>
           </div>
-          {error && <p style={styles.error}>{error}</p>}
+          {error && <><p style={styles.error}>{error.message}</p><p>{error.detail}</p></>}
         </form>
       ) : (
         <>
