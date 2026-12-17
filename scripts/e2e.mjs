@@ -16,6 +16,9 @@ const clientPort = 4173;
 const signalingUrl = `http://127.0.0.1:${signalingPort}/api/signal`;
 const pythonExecutable = process.env.PYTHON ?? 'python';
 const botScenario = process.argv.includes('--bot');
+const movementScenario = process.argv.includes('--movement');
+const seedArgument = process.argv.find((argument) => argument.startsWith('--seed='));
+const gameSeed = seedArgument ? Number(seedArgument.slice('--seed='.length)) : 1;
 const children = [];
 
 function startProcess(command, args, options) {
@@ -189,6 +192,10 @@ function withTimeout(promise, timeoutMs, message) {
 }
 
 async function main() {
+  if (!Number.isInteger(gameSeed)) {
+    throw new Error(`Invalid E2E seed: ${gameSeed}.`);
+  }
+
   const tempBuildDir = await mkdtemp(join(tmpdir(), 'rhythm-game-e2e-'));
   const bridgeExecutable = join(
     tempBuildDir,
@@ -275,7 +282,7 @@ async function main() {
       [
         join(gameRoot, 'python', 'mock_device.py'),
         '--server',
-        '--seed', '1',
+        '--seed', String(gameSeed),
       ],
       {
         cwd: join(gameRoot, 'python'),
@@ -299,11 +306,16 @@ async function main() {
       }
       mockDevice.stdin.write(`${event.data}\n`);
     });
-
     const mockLines = createInterface({ input: mockDevice.stdout });
+    let p1Move = null;
+    let p1Jump = null;
     const mockOutputTask = (async () => {
       for await (const line of mockLines) {
         const packet = JSON.parse(line);
+        if (packet.type === 'game_state' && packet.event?.actor === 'P1') {
+          if (packet.event.type === 'moved') p1Move = packet;
+          if (packet.event.type === 'jumped') p1Jump = packet;
+        }
         if (
           packet.type === 'game_state' &&
           packet.event?.type === 'shot_resolved' &&
@@ -332,6 +344,53 @@ async function main() {
     })().catch(failMatch);
 
     await page.getByTestId('game-canvas').waitFor({ timeout: 10_000 });
+    if (movementScenario) {
+      await pressKey(page, 'ArrowRight');
+      await page.getByTestId('last-shot').filter({ hasText: 'P1 행동: moved' }).waitFor();
+      const movementStatus = page
+        .getByTestId('player-P1')
+        .getByTestId('movement-status');
+      await movementStatus.filter({ hasText: '이동 72px · 점프 가능' }).waitFor();
+      if (
+        p1Move?.state.players.P1.x !== 88 ||
+        p1Move.event.distance !== 8 ||
+        p1Move.state.players.P1.move_remaining !== 72
+      ) {
+        throw new Error(
+          `Unexpected movement state: ${JSON.stringify(p1Move)}.`
+        );
+      }
+
+      await pressKey(page, 'Space');
+      await page.getByTestId('last-shot').filter({ hasText: 'P1 행동: jumped' }).waitFor();
+      await movementStatus
+        .filter({
+          hasText: `이동 ${72 - (p1Jump?.event.distance ?? 0)}px · 점프 사용 완료`,
+        })
+        .waitFor();
+      if (
+        !p1Jump ||
+        p1Jump.event.distance <= 0 ||
+        p1Jump.state.players.P1.x !== 88 + p1Jump.event.distance ||
+        p1Jump.state.players.P1.move_remaining !== 72 - p1Jump.event.distance ||
+        p1Jump.state.players.P1.jump_available
+      ) {
+        throw new Error(
+          `Unexpected jump state: ${JSON.stringify(p1Jump)}.`
+        );
+      }
+
+      mockDevice.stdin.end();
+      await mockOutputTask;
+      const [mockExitCode] = await mockExit;
+      if (mockExitCode !== 0) {
+        throw new Error(`Mock Arduino exited with code ${mockExitCode}.`);
+      }
+
+      console.log('[e2e] PASS: movement and jump reached the engine over WebRTC.');
+      return;
+    }
+
     if (botScenario) {
       await page.getByTestId('player-P2').getByText('P2 (봇)').waitFor();
       await pressKey(page, 'Enter');

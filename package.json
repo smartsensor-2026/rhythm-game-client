@@ -8,8 +8,10 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test:e2e": "node scripts/e2e.mjs && node scripts/e2e.mjs --bot",
-    "test:e2e:bot": "node scripts/e2e.mjs --bot"
+    "test:e2e": "npm run test:e2e:human && npm run test:e2e:movement && npm run test:e2e:bot",
+    "test:e2e:human": "node scripts/e2e.mjs",
+    "test:e2e:movement": "node scripts/e2e.mjs --movement",
+    "test:e2e:bot": "node scripts/e2e.mjs --bot --seed=1 && node scripts/e2e.mjs --bot --seed=2 && node scripts/e2e.mjs --bot --seed=42"
   },
   "dependencies": {
     "@hono/vercel": "^1.0.1",

@@ -31,9 +31,15 @@ export function PlayerStatusCard({
         <span style={styles.hpLabel}> HP</span>
       </div>
       {isActive && (
-        <div style={styles.activeLabel}>
-          현재 턴 · 각도 {playerState.angle}도 · 세기 {playerState.power}%
-        </div>
+        <>
+          <div style={styles.activeLabel}>
+            현재 턴 · 각도 {playerState.angle}도 · 세기 {playerState.power}%
+          </div>
+          <div style={styles.activeLabel} data-testid="movement-status">
+            이동 {playerState.move_remaining}px · 점프{' '}
+            {playerState.jump_available ? '가능' : '사용 완료'}
+          </div>
+        </>
       )}
     </div>
   );
