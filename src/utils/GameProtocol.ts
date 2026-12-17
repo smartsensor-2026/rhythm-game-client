@@ -1,32 +1,60 @@
 export type PlayerId = 'P1' | 'P2';
-export type ShotOutcome = 'hit' | 'miss';
 
 export interface PlayerGameState {
+  x: number;
+  y: number;
+  facing: -1 | 1;
   hp: number;
+  angle: number;
+  power: number;
+  move_remaining: number;
+  jump_available: boolean;
 }
 
 export interface MatchState {
-  status: 'playing' | 'finished';
+  status: 'player_turn' | 'game_over';
   turn: number;
   active_player: PlayerId | null;
   players: Record<PlayerId, PlayerGameState>;
+  terrain: number[];
+  seed: number;
   winner: PlayerId | null;
+  draw: boolean;
+}
+
+export interface PlayerActionEvent {
+  type: 'moved' | 'jumped' | 'aim_changed' | 'power_changed';
+  actor: PlayerId;
+  distance?: number;
+  move_remaining?: number;
+  jump_available?: boolean;
+  angle?: number;
+  power?: number;
 }
 
 export interface ShotResolvedEvent {
   type: 'shot_resolved';
   turn: number;
   actor: PlayerId;
-  outcome: ShotOutcome;
-  target: PlayerId;
-  target_hp: number;
+  impact: [number, number] | null;
+  impact_type: PlayerId | 'terrain' | 'out_of_bounds';
+  damage: Record<PlayerId, number>;
   winner: PlayerId | null;
+  draw: boolean;
+  trace: [number, number][];
 }
+
+export type GameEvent = PlayerActionEvent | ShotResolvedEvent;
 
 export interface GameStateMessage {
   type: 'game_state';
   state: MatchState;
-  event: ShotResolvedEvent | null;
+  event: GameEvent | null;
+}
+
+export interface GameErrorMessage {
+  type: 'game_error';
+  error: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -41,19 +69,146 @@ function isOptionalPlayerId(value: unknown): value is PlayerId | null {
   return value === null || isPlayerId(value);
 }
 
-function isShotEvent(value: unknown): value is ShotResolvedEvent {
+function isIntegerInRange(value: unknown, min: number, max: number): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max
+  );
+}
+
+function isPlayerState(value: unknown): value is PlayerGameState {
   if (!isRecord(value)) return false;
+  return (
+    isIntegerInRange(value.x, 0, 639) &&
+    isIntegerInRange(value.y, 0, 464) &&
+    (value.facing === -1 || value.facing === 1) &&
+    isIntegerInRange(value.hp, 0, 100) &&
+    isIntegerInRange(value.angle, -45, 90) &&
+    isIntegerInRange(value.power, 0, 100) &&
+    isIntegerInRange(value.move_remaining, 0, 80) &&
+    typeof value.jump_available === 'boolean'
+  );
+}
+
+function isCoordinates(value: unknown): value is [number, number] {
+  return (
+    Array.isArray(value) &&
+    value.length === 2 &&
+    typeof value[0] === 'number' &&
+    Number.isFinite(value[0]) &&
+    typeof value[1] === 'number' &&
+    Number.isFinite(value[1])
+  );
+}
+
+function isPlayerActionEvent(value: unknown): value is PlayerActionEvent {
+  if (!isRecord(value) || !isPlayerId(value.actor)) return false;
+
+  switch (value.type) {
+    case 'moved':
+      return (
+        isIntegerInRange(value.distance, 0, 8) &&
+        isIntegerInRange(value.move_remaining, 0, 80)
+      );
+    case 'jumped':
+      return (
+        isIntegerInRange(value.distance, 0, 24) &&
+        value.jump_available === false &&
+        isIntegerInRange(value.move_remaining, 0, 80)
+      );
+    case 'aim_changed':
+      return isIntegerInRange(value.angle, -45, 90);
+    case 'power_changed':
+      return isIntegerInRange(value.power, 0, 100);
+    default:
+      return false;
+  }
+}
+
+function isShotResolvedEvent(
+  value: unknown
+): value is ShotResolvedEvent {
+  if (
+    !isRecord(value) ||
+    value.type !== 'shot_resolved' ||
+    !isPlayerId(value.actor)
+  ) {
+    return false;
+  }
+  const damage = value.damage;
+  const trace = value.trace;
 
   return (
-    value.type === 'shot_resolved' &&
     Number.isInteger(value.turn) &&
     typeof value.turn === 'number' &&
-    isPlayerId(value.actor) &&
-    (value.outcome === 'hit' || value.outcome === 'miss') &&
-    isPlayerId(value.target) &&
-    Number.isInteger(value.target_hp) &&
-    typeof value.target_hp === 'number' &&
-    isOptionalPlayerId(value.winner)
+    value.turn >= 1 &&
+    (value.impact === null || isCoordinates(value.impact)) &&
+    (isPlayerId(value.impact_type) ||
+      value.impact_type === 'terrain' ||
+      value.impact_type === 'out_of_bounds') &&
+    isRecord(damage) &&
+    isIntegerInRange(damage.P1, 0, 40) &&
+    isIntegerInRange(damage.P2, 0, 40) &&
+    isOptionalPlayerId(value.winner) &&
+    typeof value.draw === 'boolean' &&
+    Array.isArray(trace) &&
+    trace.length <= 121 &&
+    trace.every(isCoordinates)
+  );
+}
+
+function isGameEvent(value: unknown): value is GameEvent {
+  if (!isRecord(value)) return false;
+  if (value.type === 'shot_resolved') return isShotResolvedEvent(value);
+  return isPlayerActionEvent(value);
+}
+
+function isMatchState(value: unknown): value is MatchState {
+  if (!isRecord(value) || !isRecord(value.players)) return false;
+  const playerOne = value.players.P1;
+  const playerTwo = value.players.P2;
+  if (!isPlayerState(playerOne) || !isPlayerState(playerTwo)) return false;
+
+  if (
+    (value.status !== 'player_turn' && value.status !== 'game_over') ||
+    !Number.isInteger(value.turn) ||
+    typeof value.turn !== 'number' ||
+    value.turn < 1 ||
+    !Array.isArray(value.terrain) ||
+    value.terrain.length !== 640 ||
+    !value.terrain.every((height) => isIntegerInRange(height, 280, 479)) ||
+    !Number.isInteger(value.seed) ||
+    typeof value.seed !== 'number' ||
+    !isOptionalPlayerId(value.winner) ||
+    typeof value.draw !== 'boolean'
+  ) {
+    return false;
+  }
+
+  if (value.status === 'player_turn') {
+    return (
+      isPlayerId(value.active_player) &&
+      value.winner === null &&
+      !value.draw &&
+      playerOne.hp > 0 &&
+      playerTwo.hp > 0
+    );
+  }
+
+  return (
+    value.active_player === null &&
+    ((value.draw &&
+      value.winner === null &&
+      playerOne.hp === 0 &&
+      playerTwo.hp === 0) ||
+      (value.winner === 'P1' &&
+        playerOne.hp > 0 &&
+        playerTwo.hp === 0) ||
+      (value.winner === 'P2' &&
+        playerTwo.hp > 0 &&
+        playerOne.hp === 0))
   );
 }
 
@@ -66,47 +221,29 @@ export function parseGameStateMessage(raw: string): GameStateMessage | null {
   }
 
   if (!isRecord(parsed) || parsed.type !== 'game_state') return null;
-
-  const state = parsed.state;
-  if (!isRecord(state) || !isRecord(state.players)) return null;
-  const playerOne = state.players.P1;
-  const playerTwo = state.players.P2;
-  if (!isRecord(playerOne) || !isRecord(playerTwo)) return null;
-
-  if (
-    (state.status !== 'playing' && state.status !== 'finished') ||
-    typeof state.turn !== 'number' ||
-    !Number.isInteger(state.turn) ||
-    state.turn < 1 ||
-    !(isPlayerId(state.active_player) || state.active_player === null) ||
-    !(isPlayerId(state.winner) || state.winner === null) ||
-    typeof playerOne.hp !== 'number' ||
-    !Number.isInteger(playerOne.hp) ||
-    playerOne.hp < 0 ||
-    playerOne.hp > 3 ||
-    typeof playerTwo.hp !== 'number' ||
-    !Number.isInteger(playerTwo.hp) ||
-    playerTwo.hp < 0 ||
-    playerTwo.hp > 3
-  ) {
-    return null;
-  }
-
-  const event = parsed.event;
-  if (event !== null && !isShotEvent(event)) return null;
+  if (!isMatchState(parsed.state)) return null;
+  if (parsed.event !== null && !isGameEvent(parsed.event)) return null;
 
   return {
     type: 'game_state',
-    state: {
-      status: state.status,
-      turn: state.turn,
-      active_player: state.active_player,
-      players: {
-        P1: { hp: playerOne.hp },
-        P2: { hp: playerTwo.hp },
-      },
-      winner: state.winner,
-    },
-    event,
+    state: parsed.state,
+    event: parsed.event,
   };
+}
+
+export function parseGameErrorMessage(raw: string): GameErrorMessage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (
+    !isRecord(parsed) ||
+    parsed.type !== 'game_error' ||
+    typeof parsed.error !== 'string'
+  ) {
+    return null;
+  }
+  return { type: 'game_error', error: parsed.error };
 }

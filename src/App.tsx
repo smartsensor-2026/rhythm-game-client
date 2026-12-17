@@ -6,10 +6,16 @@ import {
   type PinStateMap,
 } from './utils/PinParser.ts';
 import {
+  parseGameErrorMessage,
   parseGameStateMessage,
+  type GameEvent,
   type MatchState,
-  type ShotResolvedEvent,
 } from './utils/GameProtocol.ts';
+
+type GameCommand =
+  | { action: 'move' | 'jump'; direction: -1 | 1 }
+  | { action: 'aim' | 'power'; delta: number }
+  | { action: 'fire' };
 
 interface PacketLog {
   id: number;
@@ -24,12 +30,13 @@ export default function App() {
   const [combo, setCombo] = useState(0);
   const [currentPins, setCurrentPins] = useState<PinStateMap>({});
   const [matchState, setMatchState] = useState<MatchState | null>(null);
-  const [lastGameEvent, setLastGameEvent] =
-    useState<ShotResolvedEvent | null>(null);
+  const [lastGameEvent, setLastGameEvent] = useState<GameEvent | null>(null);
+  const [gameError, setGameError] = useState<string | null>(null);
   const [lastFlash, setLastFlash] = useState<string | null>(null);
   const [logs, setLogs] = useState<PacketLog[]>([]);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const prevPinsRef = useRef<PinStateMap | null>(null);
   const lastTriggerTsRef = useRef<number | null>(null);
   const logIdRef = useRef(0);
@@ -68,6 +75,13 @@ export default function App() {
       if (gameMessage) {
         setMatchState(gameMessage.state);
         setLastGameEvent(gameMessage.event);
+        setGameError(null);
+        return;
+      }
+
+      const errorMessage = parseGameErrorMessage(data);
+      if (errorMessage) {
+        setGameError(errorMessage.error);
         return;
       }
 
@@ -112,6 +126,137 @@ export default function App() {
     onMessage: handleIncoming,
   });
 
+  const sendGameCommand = useCallback(
+    (command: GameCommand) => {
+      if (!send(JSON.stringify({ type: 'game_command', ...command }), 'reliable')) {
+        setGameError('게임 명령을 장치에 전송하지 못했습니다.');
+      }
+    },
+    [send]
+  );
+
+  useEffect(() => {
+    if (status !== 'connected' || matchState?.status !== 'player_turn') return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.target instanceof HTMLElement &&
+        (event.target.isContentEditable ||
+          ['INPUT', 'TEXTAREA', 'BUTTON'].includes(event.target.tagName))
+      ) {
+        return;
+      }
+
+      let command: GameCommand | null = null;
+      switch (event.key.toLowerCase()) {
+        case 'arrowleft':
+          command = { action: 'move', direction: -1 };
+          break;
+        case 'arrowright':
+          command = { action: 'move', direction: 1 };
+          break;
+        case ' ':
+          if (matchState.active_player) {
+            command = {
+              action: 'jump',
+              direction: matchState.players[matchState.active_player].facing,
+            };
+          }
+          break;
+        case 'a':
+          command = { action: 'aim', delta: -1 };
+          break;
+        case 'd':
+          command = { action: 'aim', delta: 1 };
+          break;
+        case 'w':
+          command = { action: 'power', delta: 5 };
+          break;
+        case 's':
+          command = { action: 'power', delta: -5 };
+          break;
+        case 'enter':
+          command = { action: 'fire' };
+          break;
+      }
+
+      if (command) {
+        event.preventDefault();
+        sendGameCommand(command);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [matchState, sendGameCommand, status]);
+
+  useEffect(() => {
+    if (!matchState || !canvasRef.current) return;
+    const canvas = canvasRef.current;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+
+    context.clearRect(0, 0, GameCanvas.width, GameCanvas.height);
+    context.fillStyle = '#0b1220';
+    context.fillRect(0, 0, GameCanvas.width, GameCanvas.height);
+
+    context.beginPath();
+    context.moveTo(0, GameCanvas.height);
+    for (let x = 0; x < matchState.terrain.length; x++) {
+      context.lineTo(x, matchState.terrain[x]);
+    }
+    context.lineTo(GameCanvas.width - 1, GameCanvas.height);
+    context.closePath();
+    context.fillStyle = '#475569';
+    context.fill();
+
+    if (lastGameEvent?.type === 'shot_resolved') {
+      context.beginPath();
+      lastGameEvent.trace.forEach(([x, y], index) => {
+        if (index === 0) context.moveTo(x, y);
+        else context.lineTo(x, y);
+      });
+      context.strokeStyle = '#facc15';
+      context.lineWidth = 2;
+      context.stroke();
+
+      if (lastGameEvent.impact) {
+        context.beginPath();
+        context.arc(
+          lastGameEvent.impact[0],
+          lastGameEvent.impact[1],
+          GameCanvas.blastRadius,
+          0,
+          Math.PI * 2
+        );
+        context.fillStyle = 'rgba(249, 115, 22, 0.22)';
+        context.fill();
+      }
+    }
+
+    (['P1', 'P2'] as const).forEach((playerId) => {
+      const player = matchState.players[playerId];
+      const centerY = player.y + GameCanvas.tankHeight / 2;
+      context.fillStyle = playerId === 'P1' ? '#38bdf8' : '#f87171';
+      context.fillRect(
+        player.x - GameCanvas.tankWidth / 2,
+        player.y,
+        GameCanvas.tankWidth,
+        GameCanvas.tankHeight
+      );
+      context.beginPath();
+      context.moveTo(player.x, centerY);
+      context.lineTo(
+        player.x +
+          player.facing * Math.cos((player.angle * Math.PI) / 180) * 22,
+        centerY - Math.sin((player.angle * Math.PI) / 180) * 22
+      );
+      context.strokeStyle = '#f8fafc';
+      context.lineWidth = 4;
+      context.stroke();
+    });
+  }, [lastGameEvent, matchState]);
+
   useEffect(() => {
     if (!lastFlash) return;
     const t = setTimeout(() => setLastFlash(null), 150);
@@ -126,6 +271,7 @@ export default function App() {
     audioCtxRef.current.resume();
     setMatchState(null);
     setLastGameEvent(null);
+    setGameError(null);
     connect(roomInput);
   };
 
@@ -171,19 +317,30 @@ export default function App() {
             <p
               style={{
                 ...styles.matchStatus,
-                color: matchState.status === 'finished' ? '#86efac' : '#f8fafc',
+                color: matchState.status === 'game_over' ? '#86efac' : '#f8fafc',
               }}
               data-testid="match-status"
               aria-live="polite"
             >
-              {matchState.status === 'finished'
-                ? `${matchState.winner} 승리`
+              {matchState.status === 'game_over'
+                ? matchState.draw
+                  ? '무승부'
+                  : `${matchState.winner} 승리`
                 : `턴 ${matchState.turn} · ${matchState.active_player} 차례`}
             </p>
+            <canvas
+              ref={canvasRef}
+              width={GameCanvas.width}
+              height={GameCanvas.height}
+              aria-label="파괴 가능한 지형의 탱크 전장"
+              data-testid="game-canvas"
+              style={styles.gameCanvas}
+            />
             <div style={styles.playersGrid}>
               {(['P1', 'P2'] as const).map((player) => {
+                const playerState = matchState.players[player];
                 const isActive =
-                  matchState.status === 'playing' &&
+                  matchState.status === 'player_turn' &&
                   matchState.active_player === player;
                 return (
                   <div
@@ -196,23 +353,35 @@ export default function App() {
                   >
                     <div style={styles.playerName}>{player}</div>
                     <div style={styles.hpValue}>
-                      {matchState.players[player].hp}
+                      {playerState.hp}
                       <span style={styles.hpLabel}> HP</span>
                     </div>
-                    {isActive && <div style={styles.activeLabel}>현재 턴</div>}
+                    {isActive && (
+                      <div style={styles.activeLabel}>
+                        현재 턴 · 각도 {playerState.angle}도 · 세기 {playerState.power}%
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
             {lastGameEvent && (
               <p data-testid="last-shot" style={styles.lastShot}>
-                {lastGameEvent.actor} {lastGameEvent.outcome === 'hit' ? '명중' : '빗나감'}
+                {lastGameEvent.type === 'shot_resolved'
+                  ? `${lastGameEvent.actor} 발사 · ${lastGameEvent.impact_type === 'out_of_bounds' ? '빗나감' : '충돌'}`
+                  : `${lastGameEvent.actor} 행동: ${lastGameEvent.type}`}
               </p>
             )}
+            {gameError && <p role="alert" style={styles.error}>{gameError}</p>}
+            <p style={styles.controlHint}>
+              ←/→ 이동 · Space 점프 · A/D 각도 · W/S 세기 · Enter 발사
+            </p>
           </section>
-          <button onClick={disconnect} style={styles.dangerButton}>
-            연결 해제
-          </button>
+          <div style={styles.controls}>
+            <button onClick={disconnect} style={styles.dangerButton}>
+              연결 해제
+            </button>
+          </div>
         </>
       ) : (
         <>
@@ -385,6 +554,14 @@ const styles: Record<string, React.CSSProperties> = {
   },
   gameTitle: { margin: 0, color: '#94a3b8', fontSize: '16px' },
   matchStatus: { fontSize: '24px', fontWeight: 800 },
+  gameCanvas: {
+    display: 'block',
+    width: '100%',
+    height: 'auto',
+    borderRadius: '8px',
+    border: '1px solid #475569',
+    imageRendering: 'pixelated',
+  },
   playersGrid: {
     display: 'grid',
     gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
@@ -406,6 +583,7 @@ const styles: Record<string, React.CSSProperties> = {
   hpLabel: { fontSize: '14px', color: '#94a3b8' },
   activeLabel: { fontSize: '12px', color: '#38bdf8', fontWeight: 700 },
   lastShot: { color: '#cbd5e1', fontSize: '14px' },
+  controlHint: { color: '#94a3b8', fontSize: '12px' },
   hitZone: {
     backgroundColor: '#1e293b',
     border: '2px solid #334155',
@@ -496,3 +674,11 @@ const styles: Record<string, React.CSSProperties> = {
   },
   logTime: { color: '#64748b', flexShrink: 0 },
 };
+
+const GameCanvas = {
+  width: 640,
+  height: 480,
+  tankWidth: 24,
+  tankHeight: 16,
+  blastRadius: 48,
+} as const;

@@ -61,9 +61,16 @@ class JsonEventSource {
   constructor(stream, label) {
     this.events = [];
     this.waiters = new Map();
+    this.handlers = new Map();
     this.label = label;
     this.lines = createInterface({ input: stream });
     this.lines.on('line', (line) => this.handleLine(line));
+  }
+
+  on(eventName, handler) {
+    const handlers = this.handlers.get(eventName) ?? [];
+    handlers.push(handler);
+    this.handlers.set(eventName, handlers);
   }
 
   handleLine(line) {
@@ -80,12 +87,15 @@ class JsonEventSource {
       return;
     }
 
+    const handlers = this.handlers.get(event.event);
+    handlers?.forEach((handler) => handler(event));
+
     const waiters = this.waiters.get(event.event);
     if (waiters?.length) {
       waiters.shift().resolve(event);
       return;
     }
-    this.events.push(event);
+    if (!handlers?.length) this.events.push(event);
   }
 
   rejectWaiters(error) {
@@ -159,6 +169,22 @@ async function stopProcess(child, closeInput = false) {
     new Promise((resolveDelay) => setTimeout(resolveDelay, 3000)),
   ]);
   if (child.exitCode === null) child.kill();
+}
+
+async function pressKey(page, key, count = 1) {
+  for (let index = 0; index < count; index++) {
+    await page.keyboard.press(key);
+  }
+}
+
+function withTimeout(promise, timeoutMs, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 async function main() {
@@ -239,37 +265,77 @@ async function main() {
     });
     await bridgeEvents.waitFor('connected', 60_000);
 
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
     const mockDevice = startProcess(
       pythonExecutable,
       [
         join(gameRoot, 'python', 'mock_device.py'),
-        '--scenario', 'p1-wins',
-        '--jsonl',
-        '--interval', '0.35',
+        '--server',
+        '--seed', '1',
       ],
       {
         cwd: join(gameRoot, 'python'),
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       }
     );
     const mockExit = once(mockDevice, 'close');
+    let finishMatch;
+    let failMatch;
+    const matchFinished = new Promise((resolveMatch, rejectMatch) => {
+      finishMatch = resolveMatch;
+      failMatch = rejectMatch;
+    });
+
+    bridgeEvents.on('message', (event) => {
+      if (event.channel !== 'reliable') return;
+      if (!mockDevice.stdin || mockDevice.stdin.destroyed) {
+        failMatch(new Error('Mock Arduino stdin closed before receiving a command.'));
+        return;
+      }
+      mockDevice.stdin.write(`${event.data}\n`);
+    });
 
     const mockLines = createInterface({ input: mockDevice.stdout });
-    for await (const line of mockLines) {
-      const packet = JSON.parse(line);
-      if (!goBridge.stdin || goBridge.stdin.destroyed) {
-        throw new Error('Go bridge stdin closed before mock events were sent.');
+    const mockOutputTask = (async () => {
+      for await (const line of mockLines) {
+        const packet = JSON.parse(line);
+        if (!goBridge.stdin || goBridge.stdin.destroyed) {
+          throw new Error('Go bridge stdin closed before mock state was sent.');
+        }
+        goBridge.stdin.write(
+          `${JSON.stringify({
+            cmd: 'send',
+            channel: 'reliable',
+            data: line,
+          })}\n`
+        );
+        if (
+          packet.type === 'game_state' &&
+          packet.state.status === 'game_over'
+        ) {
+          finishMatch(packet.state);
+          break;
+        }
       }
-      goBridge.stdin.write(
-        `${JSON.stringify({
-          cmd: 'send',
-          channel: 'reliable',
-          data: line,
-        })}\n`
-      );
-      if (packet.state.status === 'finished') break;
-    }
+    })().catch(failMatch);
+
+    await page.getByTestId('game-canvas').waitFor({ timeout: 10_000 });
+    await pressKey(page, 'Enter');
+    await page.getByTestId('match-status').filter({ hasText: 'P2 차례' }).waitFor();
+    await pressKey(page, 'a', 33);
+    await pressKey(page, 's', 20);
+    await pressKey(page, 'Enter');
+    await page.getByTestId('match-status').filter({ hasText: 'P1 차례' }).waitFor();
+    await pressKey(page, 'a', 13);
+    await pressKey(page, 'Enter');
+    await page.getByTestId('match-status').filter({ hasText: 'P2 차례' }).waitFor();
+    await pressKey(page, 'Enter');
+    const finalState = await withTimeout(
+      matchFinished,
+      20_000,
+      'Mock match did not finish.'
+    );
+    mockDevice.stdin.end();
+    await mockOutputTask;
     const [mockExitCode] = await mockExit;
     if (mockExitCode !== 0) {
       throw new Error(`Mock Arduino exited with code ${mockExitCode}.`);
@@ -278,9 +344,13 @@ async function main() {
     await page.getByText('P1 승리', { exact: true }).waitFor({ timeout: 20_000 });
     const p1Health = await page.getByTestId('player-P1').innerText();
     const p2Health = await page.getByTestId('player-P2').innerText();
-    if (!/\b3\s+HP\b/.test(p1Health) || !/\b0\s+HP\b/.test(p2Health)) {
+    if (
+      finalState.winner !== 'P1' ||
+      !/\b100\s+HP\b/.test(p1Health) ||
+      !/\b0\s+HP\b/.test(p2Health)
+    ) {
       throw new Error(
-        `Unexpected final health: P1="${p1Health}", P2="${p2Health}".`
+        `Unexpected final match: ${JSON.stringify(finalState)}; P1="${p1Health}", P2="${p2Health}".`
       );
     }
 
