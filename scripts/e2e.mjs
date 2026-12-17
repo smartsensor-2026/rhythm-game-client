@@ -15,6 +15,7 @@ const signalingPort = 4174;
 const clientPort = 4173;
 const signalingUrl = `http://127.0.0.1:${signalingPort}/api/signal`;
 const pythonExecutable = process.env.PYTHON ?? 'python';
+const botScenario = process.argv.includes('--bot');
 const children = [];
 
 function startProcess(command, args, options) {
@@ -220,7 +221,8 @@ async function main() {
     const vite = startProcess(
       process.execPath,
       [join(clientRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
-        '--host', '127.0.0.1', '--port', String(clientPort), '--strictPort'],
+        '--host', '127.0.0.1', '--port', String(clientPort), '--strictPort',
+        '--bypass-lock'],
       {
         cwd: clientRoot,
         env: {
@@ -259,6 +261,9 @@ async function main() {
     });
     await page.goto(`http://127.0.0.1:${clientPort}`);
     await page.getByLabel('LED 매트릭스 2글자 방 코드').fill(readyEvent.room);
+    if (botScenario) {
+      await page.getByLabel('봇 대전').check();
+    }
     await page.getByRole('button', { name: 'P2P 연결' }).click();
     await page.getByText('CONNECTED', { exact: true }).waitFor({
       timeout: 60_000,
@@ -284,6 +289,7 @@ async function main() {
       finishMatch = resolveMatch;
       failMatch = rejectMatch;
     });
+    let botShotEvent = null;
 
     bridgeEvents.on('message', (event) => {
       if (event.channel !== 'reliable') return;
@@ -298,6 +304,13 @@ async function main() {
     const mockOutputTask = (async () => {
       for await (const line of mockLines) {
         const packet = JSON.parse(line);
+        if (
+          packet.type === 'game_state' &&
+          packet.event?.type === 'shot_resolved' &&
+          packet.event.actor === 'P2'
+        ) {
+          botShotEvent = packet.event;
+        }
         if (!goBridge.stdin || goBridge.stdin.destroyed) {
           throw new Error('Go bridge stdin closed before mock state was sent.');
         }
@@ -319,6 +332,35 @@ async function main() {
     })().catch(failMatch);
 
     await page.getByTestId('game-canvas').waitFor({ timeout: 10_000 });
+    if (botScenario) {
+      await page.getByTestId('player-P2').getByText('P2 (봇)').waitFor();
+      await pressKey(page, 'Enter');
+      await page.getByTestId('match-status').filter({ hasText: 'P1 차례' }).waitFor({
+        timeout: 20_000,
+      });
+      await page.getByTestId('last-shot').filter({ hasText: 'P2 발사' }).waitFor();
+      const p1Health = await page.getByTestId('player-P1').innerText();
+      if (
+        botShotEvent?.impact_type !== 'P1' ||
+        botShotEvent.damage.P1 !== 40 ||
+        !/\b60\s+HP\b/.test(p1Health)
+      ) {
+        throw new Error(
+          `Bot did not land its expected opening hit: ${JSON.stringify(botShotEvent)}; P1="${p1Health}".`
+        );
+      }
+
+      mockDevice.stdin.end();
+      await mockOutputTask;
+      const [mockExitCode] = await mockExit;
+      if (mockExitCode !== 0) {
+        throw new Error(`Mock Arduino exited with code ${mockExitCode}.`);
+      }
+
+      console.log('[e2e] PASS: P2 bot acted over the real WebRTC channel.');
+      return;
+    }
+
     await pressKey(page, 'Enter');
     await page.getByTestId('match-status').filter({ hasText: 'P2 차례' }).waitFor();
     await pressKey(page, 'a', 33);

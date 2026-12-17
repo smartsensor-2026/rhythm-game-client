@@ -1,9 +1,11 @@
 import type { CSSProperties } from 'react';
 import type { GameEvent, MatchState, PlayerId } from '../../utils/GameProtocol';
+import type { GameMode } from './types';
 import { GameCanvas } from './GameCanvas';
 import { PlayerStatusCard } from './PlayerStatusCard';
 
 interface GameScreenProps {
+  gameMode: GameMode;
   matchState: MatchState;
   lastGameEvent: GameEvent | null;
   gameError: string | null;
@@ -11,6 +13,7 @@ interface GameScreenProps {
 }
 
 export function GameScreen({
+  gameMode,
   matchState,
   lastGameEvent,
   gameError,
@@ -50,6 +53,7 @@ export function GameScreen({
                 playerId={playerId}
                 playerState={playerState}
                 isActive={isActive}
+                isBot={gameMode === 'versus-bot' && playerId === 'P2'}
               />
             );
           })}
@@ -63,7 +67,9 @@ export function GameScreen({
         )}
         {gameError && <p role="alert" style={styles.error}>{gameError}</p>}
         <p style={styles.controlHint}>
-          ←/→ 이동 · Space 점프 · A/D 각도 · W/S 세기 · Enter 발사
+          {gameMode === 'versus-bot'
+            ? 'P2는 봇이 조작합니다 · ←/→ 이동 · Space 점프 · A/D 각도 · W/S 세기 · Enter 발사'
+            : '←/→ 이동 · Space 점프 · A/D 각도 · W/S 세기 · Enter 발사'}
         </p>
       </section>
       <div style={styles.controls}>

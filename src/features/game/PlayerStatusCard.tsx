@@ -8,12 +8,14 @@ interface PlayerStatusCardProps {
   playerId: PlayerId;
   playerState: PlayerGameState;
   isActive: boolean;
+  isBot: boolean;
 }
 
 export function PlayerStatusCard({
   playerId,
   playerState,
   isActive,
+  isBot,
 }: PlayerStatusCardProps) {
   return (
     <div
@@ -23,7 +25,7 @@ export function PlayerStatusCard({
       }}
       data-testid={`player-${playerId}`}
     >
-      <div style={styles.name}>{playerId}</div>
+      <div style={styles.name}>{isBot ? `${playerId} (봇)` : playerId}</div>
       <div style={styles.hp}>
         {playerState.hp}
         <span style={styles.hpLabel}> HP</span>

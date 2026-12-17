@@ -14,16 +14,14 @@ import {
 import { AppShell } from './components/AppShell';
 import { ConnectionScreen } from './features/connection/ConnectionScreen';
 import { GameScreen } from './features/game/GameScreen';
+import { useBotTurn } from './features/game/bot/useBotTurn';
+import type { GameCommand, GameMode } from './features/game/types';
 import { MonitoringScreen } from './features/monitoring/MonitoringScreen';
 import type { PacketLog } from './features/monitoring/types';
 
-type GameCommand =
-  | { action: 'move' | 'jump'; direction: -1 | 1 }
-  | { action: 'aim' | 'power'; delta: number }
-  | { action: 'fire' };
-
 export default function App() {
   const [roomInput, setRoomInput] = useState('');
+  const [gameMode, setGameMode] = useState<GameMode>('versus-player');
   const [combo, setCombo] = useState(0);
   const [currentPins, setCurrentPins] = useState<PinStateMap>({});
   const [matchState, setMatchState] = useState<MatchState | null>(null);
@@ -124,13 +122,23 @@ export default function App() {
     (command: GameCommand) => {
       if (!send(JSON.stringify({ type: 'game_command', ...command }), 'reliable')) {
         setGameError('게임 명령을 장치에 전송하지 못했습니다.');
+        return false;
       }
+      return true;
     },
     [send]
   );
 
+  useBotTurn({
+    enabled: status === 'connected',
+    gameMode,
+    matchState,
+    sendCommand: sendGameCommand,
+  });
+
   useEffect(() => {
     if (status !== 'connected' || matchState?.status !== 'player_turn') return;
+    if (gameMode === 'versus-bot' && matchState.active_player === 'P2') return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -182,7 +190,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [matchState, sendGameCommand, status]);
+  }, [gameMode, matchState, sendGameCommand, status]);
 
   const handleConnect = useCallback((roomCode: string) => {
     if (!audioCtxRef.current) {
@@ -200,13 +208,16 @@ export default function App() {
       {status !== 'connected' ? (
         <ConnectionScreen
           roomInput={roomInput}
+          gameMode={gameMode}
           onRoomInputChange={setRoomInput}
+          onGameModeChange={setGameMode}
           onConnect={handleConnect}
           isConnecting={status === 'connecting'}
           error={error}
         />
       ) : matchState ? (
         <GameScreen
+          gameMode={gameMode}
           matchState={matchState}
           lastGameEvent={lastGameEvent}
           gameError={gameError}
