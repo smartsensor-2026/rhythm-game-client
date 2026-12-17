@@ -34,6 +34,7 @@ export default function App() {
   const prevPinsRef = useRef<PinStateMap | null>(null);
   const lastTriggerTsRef = useRef<number | null>(null);
   const logIdRef = useRef(0);
+  const configuredGameModeRef = useRef<GameMode | null>(null);
 
   const playHitSound = useCallback(() => {
     if (!audioCtxRef.current) {
@@ -129,68 +130,30 @@ export default function App() {
     [send]
   );
 
+  useEffect(() => {
+    if (status !== 'connected') {
+      configuredGameModeRef.current = null;
+      return;
+    }
+    if (!matchState || configuredGameModeRef.current === gameMode) return;
+
+    const sent = send(
+      JSON.stringify({ type: 'game_settings', game_mode: gameMode }),
+      'reliable'
+    );
+    if (sent) {
+      configuredGameModeRef.current = gameMode;
+    } else {
+      console.error('[Game] Failed to send game mode settings.');
+    }
+  }, [gameMode, matchState, send, status]);
+
   useBotTurn({
     enabled: status === 'connected',
     gameMode,
     matchState,
     sendCommand: sendGameCommand,
   });
-
-  useEffect(() => {
-    if (status !== 'connected' || matchState?.status !== 'player_turn') return;
-    if (gameMode === 'versus-bot' && matchState.active_player === 'P2') return;
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.target instanceof HTMLElement &&
-        (event.target.isContentEditable ||
-          ['INPUT', 'TEXTAREA', 'BUTTON'].includes(event.target.tagName))
-      ) {
-        return;
-      }
-
-      let command: GameCommand | null = null;
-      switch (event.key.toLowerCase()) {
-        case 'arrowleft':
-          command = { action: 'move', direction: -1 };
-          break;
-        case 'arrowright':
-          command = { action: 'move', direction: 1 };
-          break;
-        case ' ':
-          if (matchState.active_player) {
-            command = {
-              action: 'jump',
-              direction: matchState.players[matchState.active_player].facing,
-            };
-          }
-          break;
-        case 'a':
-          command = { action: 'aim', delta: -1 };
-          break;
-        case 'd':
-          command = { action: 'aim', delta: 1 };
-          break;
-        case 'w':
-          command = { action: 'power', delta: 5 };
-          break;
-        case 's':
-          command = { action: 'power', delta: -5 };
-          break;
-        case 'enter':
-          command = { action: 'fire' };
-          break;
-      }
-
-      if (command) {
-        event.preventDefault();
-        sendGameCommand(command);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameMode, matchState, sendGameCommand, status]);
 
   const handleConnect = useCallback((roomCode: string) => {
     if (!audioCtxRef.current) {

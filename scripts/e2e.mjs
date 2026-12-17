@@ -175,9 +175,25 @@ async function stopProcess(child, closeInput = false) {
   if (child.exitCode === null) child.kill();
 }
 
-async function pressKey(page, key, count = 1) {
+function sendSensorInput(mockDevice, input) {
+  if (!mockDevice.stdin || mockDevice.stdin.destroyed) {
+    throw new Error('Mock Arduino stdin closed before receiving sensor input.');
+  }
+  mockDevice.stdin.write(
+    `${JSON.stringify({ type: 'sensor_input', ...input })}\n`
+  );
+}
+
+async function sendAnalogSamples(
+  mockDevice,
+  { x = 512, y = 512, power = 1023 },
+  count = 1
+) {
   for (let index = 0; index < count; index++) {
-    await page.keyboard.press(key);
+    sendSensorInput(mockDevice, { sensor: 'analog', x, y, power });
+    if (index < count - 1) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 105));
+    }
   }
 }
 
@@ -292,6 +308,10 @@ async function main() {
     const mockExit = once(mockDevice, 'close');
     let finishMatch;
     let failMatch;
+    let acknowledgeSettings;
+    const gameSettingsReady = new Promise((resolveSettings) => {
+      acknowledgeSettings = resolveSettings;
+    });
     const matchFinished = new Promise((resolveMatch, rejectMatch) => {
       finishMatch = resolveMatch;
       failMatch = rejectMatch;
@@ -312,6 +332,9 @@ async function main() {
     const mockOutputTask = (async () => {
       for await (const line of mockLines) {
         const packet = JSON.parse(line);
+        if (packet.type === 'game_settings_ack') {
+          acknowledgeSettings(packet);
+        }
         if (packet.type === 'game_state' && packet.event?.actor === 'P1') {
           if (packet.event.type === 'moved') p1Move = packet;
           if (packet.event.type === 'jumped') p1Jump = packet;
@@ -344,8 +367,18 @@ async function main() {
     })().catch(failMatch);
 
     await page.getByTestId('game-canvas').waitFor({ timeout: 10_000 });
+    await withTimeout(
+      gameSettingsReady,
+      10_000,
+      'Game mode was not configured on the mock Arduino.'
+    );
     if (movementScenario) {
-      await pressKey(page, 'ArrowRight');
+      sendSensorInput(mockDevice, {
+        sensor: 'analog',
+        x: 900,
+        y: 512,
+        power: 1023,
+      });
       await page.getByTestId('last-shot').filter({ hasText: 'P1 행동: moved' }).waitFor();
       const movementStatus = page
         .getByTestId('player-P1')
@@ -361,7 +394,7 @@ async function main() {
         );
       }
 
-      await pressKey(page, 'Space');
+      sendSensorInput(mockDevice, { sensor: 'jump' });
       await page.getByTestId('last-shot').filter({ hasText: 'P1 행동: jumped' }).waitFor();
       await movementStatus
         .filter({
@@ -393,7 +426,7 @@ async function main() {
 
     if (botScenario) {
       await page.getByTestId('player-P2').getByText('P2 (봇)').waitFor();
-      await pressKey(page, 'Enter');
+      sendSensorInput(mockDevice, { sensor: 'fire' });
       await page.getByTestId('match-status').filter({ hasText: 'P1 차례' }).waitFor({
         timeout: 20_000,
       });
@@ -420,16 +453,15 @@ async function main() {
       return;
     }
 
-    await pressKey(page, 'Enter');
+    sendSensorInput(mockDevice, { sensor: 'fire' });
     await page.getByTestId('match-status').filter({ hasText: 'P2 차례' }).waitFor();
-    await pressKey(page, 'a', 33);
-    await pressKey(page, 's', 20);
-    await pressKey(page, 'Enter');
+    await sendAnalogSamples(mockDevice, { y: 0, power: 0 }, 33);
+    sendSensorInput(mockDevice, { sensor: 'fire' });
     await page.getByTestId('match-status').filter({ hasText: 'P1 차례' }).waitFor();
-    await pressKey(page, 'a', 13);
-    await pressKey(page, 'Enter');
+    await sendAnalogSamples(mockDevice, { y: 0 }, 13);
+    sendSensorInput(mockDevice, { sensor: 'fire' });
     await page.getByTestId('match-status').filter({ hasText: 'P2 차례' }).waitFor();
-    await pressKey(page, 'Enter');
+    sendSensorInput(mockDevice, { sensor: 'fire' });
     const finalState = await withTimeout(
       matchFinished,
       20_000,

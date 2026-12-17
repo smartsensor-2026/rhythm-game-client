@@ -68,8 +68,8 @@ export function GameScreen({
         {gameError && <p role="alert" style={styles.error}>{gameError}</p>}
         <p style={styles.controlHint}>
           {gameMode === 'versus-bot'
-            ? 'P2는 봇이 조작합니다 · ←/→ 이동 · Space 점프 · A/D 각도 · W/S 세기 · Enter 발사'
-            : '←/→ 이동 · Space 점프 · A/D 각도 · W/S 세기 · Enter 발사'}
+            ? 'P2는 봇이 조작합니다 · 조이스틱 X: 이동 · 조이스틱 Y: 조준 · A2: 세기 · D3: 점프 · 충격 센서: 발사'
+            : '조이스틱 X: 이동 · 조이스틱 Y: 조준 · A2: 세기 · D3: 점프 · 충격 센서: 발사'}
         </p>
       </section>
       <div style={styles.controls}>
