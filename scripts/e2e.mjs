@@ -1,0 +1,301 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+
+const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const workspaceRoot = resolve(clientRoot, '..');
+const gameRoot = join(workspaceRoot, 'rhythm-game');
+const bridgeRoot = join(workspaceRoot, 'rtc-bridge-go');
+const signalingPort = 4174;
+const clientPort = 4173;
+const signalingUrl = `http://127.0.0.1:${signalingPort}/api/signal`;
+const pythonExecutable = process.env.PYTHON ?? 'python';
+const children = [];
+
+function startProcess(command, args, options) {
+  const child = spawn(command, args, {
+    windowsHide: true,
+    ...options,
+  });
+  children.push(child);
+  child.stderr?.on('data', (data) => process.stderr.write(data));
+  child.on('error', (error) => {
+    console.error(`[e2e] failed to start ${command}:`, error);
+  });
+  return child;
+}
+
+function runCommand(command, args, cwd) {
+  return new Promise((resolveCommand, rejectCommand) => {
+    const child = spawn(command, args, {
+      cwd,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (data) => {
+      output += data;
+    });
+    child.stderr.on('data', (data) => {
+      output += data;
+    });
+    child.on('error', rejectCommand);
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolveCommand(output);
+      } else {
+        rejectCommand(
+          new Error(`${command} exited with code ${code}:\n${output}`)
+        );
+      }
+    });
+  });
+}
+
+class JsonEventSource {
+  constructor(stream, label) {
+    this.events = [];
+    this.waiters = new Map();
+    this.label = label;
+    this.lines = createInterface({ input: stream });
+    this.lines.on('line', (line) => this.handleLine(line));
+  }
+
+  handleLine(line) {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      console.error(`[e2e] ${this.label} emitted invalid JSON: ${line}`);
+      return;
+    }
+
+    if (event.event === 'error') {
+      this.rejectWaiters(new Error(`${this.label}: ${event.error}`));
+      return;
+    }
+
+    const waiters = this.waiters.get(event.event);
+    if (waiters?.length) {
+      waiters.shift().resolve(event);
+      return;
+    }
+    this.events.push(event);
+  }
+
+  rejectWaiters(error) {
+    for (const waiters of this.waiters.values()) {
+      for (const waiter of waiters) waiter.reject(error);
+    }
+    this.waiters.clear();
+  }
+
+  waitFor(eventName, timeoutMs = 90_000) {
+    const index = this.events.findIndex((event) => event.event === eventName);
+    if (index >= 0) return Promise.resolve(this.events.splice(index, 1)[0]);
+
+    return new Promise((resolveEvent, rejectEvent) => {
+      const waiter = {
+        resolve: (event) => {
+          clearTimeout(timer);
+          resolveEvent(event);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          rejectEvent(error);
+        },
+      };
+      const timer = setTimeout(() => {
+        const waiters = this.waiters.get(eventName) ?? [];
+        this.waiters.set(
+          eventName,
+          waiters.filter((item) => item !== waiter)
+        );
+        rejectEvent(
+          new Error(`Timed out waiting for ${this.label} event "${eventName}".`)
+        );
+      }, timeoutMs);
+      const waiters = this.waiters.get(eventName) ?? [];
+      waiters.push(waiter);
+      this.waiters.set(eventName, waiters);
+    });
+  }
+}
+
+async function waitForHttp(url, child, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`Server exited early with code ${child.exitCode}.`);
+    }
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+      lastError = new Error(`HTTP ${response.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
+  }
+  throw new Error(`Server did not become ready at ${url}: ${lastError}`);
+}
+
+async function stopProcess(child, closeInput = false) {
+  if (!child || child.exitCode !== null) return;
+  if (closeInput && child.stdin && !child.stdin.destroyed) {
+    child.stdin.end();
+  } else {
+    child.kill();
+  }
+
+  await Promise.race([
+    once(child, 'close'),
+    new Promise((resolveDelay) => setTimeout(resolveDelay, 3000)),
+  ]);
+  if (child.exitCode === null) child.kill();
+}
+
+async function main() {
+  const tempBuildDir = await mkdtemp(join(tmpdir(), 'rhythm-game-e2e-'));
+  const bridgeExecutable = join(
+    tempBuildDir,
+    process.platform === 'win32' ? 'rtc-bridge.exe' : 'rtc-bridge'
+  );
+  let browser;
+  let goBridge;
+
+  try {
+    console.log('[e2e] Building the real Go WebRTC bridge...');
+    await runCommand('go', ['build', '-o', bridgeExecutable, '.'], bridgeRoot);
+
+    const signaling = startProcess(
+      process.execPath,
+      [join(clientRoot, 'scripts', 'local-signaling-server.mjs')],
+      {
+        cwd: clientRoot,
+        env: {
+          ...process.env,
+          E2E_SIGNALING_PORT: String(signalingPort),
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    await waitForHttp(
+      `http://127.0.0.1:${signalingPort}/api/health`,
+      signaling
+    );
+
+    const vite = startProcess(
+      process.execPath,
+      [join(clientRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+        '--host', '127.0.0.1', '--port', String(clientPort), '--strictPort'],
+      {
+        cwd: clientRoot,
+        env: {
+          ...process.env,
+          VITE_SIGNALING_URL: signalingUrl,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    await waitForHttp(`http://127.0.0.1:${clientPort}`, vite);
+
+    goBridge = startProcess(
+      bridgeExecutable,
+      [
+        '--url', signalingUrl,
+        '--mdns', 'disabled',
+        '--port-min', '0',
+        '--port-max', '0',
+        '--tcp-port', '0',
+        '--reconnect=false',
+      ],
+      { cwd: bridgeRoot, stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    const bridgeEvents = new JsonEventSource(goBridge.stdout, 'Go bridge');
+    const readyEvent = await bridgeEvents.waitFor('ready');
+
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        console.error('[browser]', message.text());
+      }
+    });
+    page.on('pageerror', (error) => {
+      console.error('[browser] uncaught error:', error);
+    });
+    await page.goto(`http://127.0.0.1:${clientPort}`);
+    await page.getByLabel('LED 매트릭스 2글자 방 코드').fill(readyEvent.room);
+    await page.getByRole('button', { name: 'P2P 연결' }).click();
+    await page.getByText('CONNECTED', { exact: true }).waitFor({
+      timeout: 60_000,
+    });
+    await bridgeEvents.waitFor('connected', 60_000);
+
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+    const mockDevice = startProcess(
+      pythonExecutable,
+      [
+        join(gameRoot, 'python', 'mock_device.py'),
+        '--scenario', 'p1-wins',
+        '--jsonl',
+        '--interval', '0.35',
+      ],
+      {
+        cwd: join(gameRoot, 'python'),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    const mockExit = once(mockDevice, 'close');
+
+    const mockLines = createInterface({ input: mockDevice.stdout });
+    for await (const line of mockLines) {
+      const packet = JSON.parse(line);
+      if (!goBridge.stdin || goBridge.stdin.destroyed) {
+        throw new Error('Go bridge stdin closed before mock events were sent.');
+      }
+      goBridge.stdin.write(
+        `${JSON.stringify({
+          cmd: 'send',
+          channel: 'reliable',
+          data: line,
+        })}\n`
+      );
+      if (packet.state.status === 'finished') break;
+    }
+    const [mockExitCode] = await mockExit;
+    if (mockExitCode !== 0) {
+      throw new Error(`Mock Arduino exited with code ${mockExitCode}.`);
+    }
+
+    await page.getByText('P1 승리', { exact: true }).waitFor({ timeout: 20_000 });
+    const p1Health = await page.getByTestId('player-P1').innerText();
+    const p2Health = await page.getByTestId('player-P2').innerText();
+    if (!/\b3\s+HP\b/.test(p1Health) || !/\b0\s+HP\b/.test(p2Health)) {
+      throw new Error(
+        `Unexpected final health: P1="${p1Health}", P2="${p2Health}".`
+      );
+    }
+
+    console.log('[e2e] PASS: real WebRTC delivered the complete P1-win match.');
+  } finally {
+    await browser?.close();
+    await stopProcess(goBridge, true);
+    for (const child of children.reverse()) {
+      await stopProcess(child);
+    }
+    await rm(tempBuildDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((error) => {
+  console.error('[e2e] FAIL:', error);
+  process.exitCode = 1;
+});

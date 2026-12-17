@@ -5,6 +5,11 @@ import {
   parsePinJson,
   type PinStateMap,
 } from './utils/PinParser.ts';
+import {
+  parseGameStateMessage,
+  type MatchState,
+  type ShotResolvedEvent,
+} from './utils/GameProtocol.ts';
 
 interface PacketLog {
   id: number;
@@ -18,6 +23,9 @@ export default function App() {
   const [roomInput, setRoomInput] = useState('');
   const [combo, setCombo] = useState(0);
   const [currentPins, setCurrentPins] = useState<PinStateMap>({});
+  const [matchState, setMatchState] = useState<MatchState | null>(null);
+  const [lastGameEvent, setLastGameEvent] =
+    useState<ShotResolvedEvent | null>(null);
   const [lastFlash, setLastFlash] = useState<string | null>(null);
   const [logs, setLogs] = useState<PacketLog[]>([]);
 
@@ -56,6 +64,13 @@ export default function App() {
 
   const handleIncoming = useCallback(
     (data: string, channel: 'fast' | 'reliable') => {
+      const gameMessage = parseGameStateMessage(data);
+      if (gameMessage) {
+        setMatchState(gameMessage.state);
+        setLastGameEvent(gameMessage.event);
+        return;
+      }
+
       if (channel !== 'fast') return;
 
       const parsed = parsePinJson(data);
@@ -93,7 +108,7 @@ export default function App() {
   );
 
   const { status, error, connect, disconnect, send } = useWebRTCBridge({
-    signalingUrl: '/api/signal',
+    signalingUrl: import.meta.env.VITE_SIGNALING_URL || '/api/signal',
     onMessage: handleIncoming,
   });
 
@@ -109,13 +124,15 @@ export default function App() {
       audioCtxRef.current = new AudioContext();
     }
     audioCtxRef.current.resume();
+    setMatchState(null);
+    setLastGameEvent(null);
     connect(roomInput);
   };
 
   return (
     <div style={styles.container}>
       <header style={styles.header}>
-        <h1 style={styles.title}>UNO Q PIN MONITOR</h1>
+        <h1 style={styles.title}>FORTRESS TANK GAME</h1>
         <span style={{ ...styles.badge, backgroundColor: statusColor(status) }}>
           {status.toUpperCase()}
         </span>
@@ -123,9 +140,12 @@ export default function App() {
 
       {status !== 'connected' ? (
         <form onSubmit={handleConnect} style={styles.card}>
-          <label style={styles.label}>LED 매트릭스 2글자 방 코드</label>
+          <label htmlFor="room-code" style={styles.label}>
+            LED 매트릭스 2글자 방 코드
+          </label>
           <div style={styles.row}>
             <input
+              id="room-code"
               type="text"
               maxLength={2}
               value={roomInput}
@@ -144,6 +164,56 @@ export default function App() {
           </div>
           {error && <><p style={styles.error}>{error.message}</p><p>{error.detail}</p></>}
         </form>
+      ) : matchState ? (
+        <>
+          <section style={styles.gameCard} data-testid="game-board">
+            <h2 style={styles.gameTitle}>탱크 대전</h2>
+            <p
+              style={{
+                ...styles.matchStatus,
+                color: matchState.status === 'finished' ? '#86efac' : '#f8fafc',
+              }}
+              data-testid="match-status"
+              aria-live="polite"
+            >
+              {matchState.status === 'finished'
+                ? `${matchState.winner} 승리`
+                : `턴 ${matchState.turn} · ${matchState.active_player} 차례`}
+            </p>
+            <div style={styles.playersGrid}>
+              {(['P1', 'P2'] as const).map((player) => {
+                const isActive =
+                  matchState.status === 'playing' &&
+                  matchState.active_player === player;
+                return (
+                  <div
+                    key={player}
+                    style={{
+                      ...styles.playerCard,
+                      borderColor: isActive ? '#38bdf8' : '#334155',
+                    }}
+                    data-testid={`player-${player}`}
+                  >
+                    <div style={styles.playerName}>{player}</div>
+                    <div style={styles.hpValue}>
+                      {matchState.players[player].hp}
+                      <span style={styles.hpLabel}> HP</span>
+                    </div>
+                    {isActive && <div style={styles.activeLabel}>현재 턴</div>}
+                  </div>
+                );
+              })}
+            </div>
+            {lastGameEvent && (
+              <p data-testid="last-shot" style={styles.lastShot}>
+                {lastGameEvent.actor} {lastGameEvent.outcome === 'hit' ? '명중' : '빗나감'}
+              </p>
+            )}
+          </section>
+          <button onClick={disconnect} style={styles.dangerButton}>
+            연결 해제
+          </button>
+        </>
       ) : (
         <>
           <div
@@ -304,6 +374,38 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
   },
   error: { color: '#f87171', fontSize: '13px', margin: 0 },
+  gameCard: {
+    backgroundColor: '#1e293b',
+    border: '1px solid #334155',
+    borderRadius: '16px',
+    padding: '22px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '16px',
+  },
+  gameTitle: { margin: 0, color: '#94a3b8', fontSize: '16px' },
+  matchStatus: { fontSize: '24px', fontWeight: 800 },
+  playersGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+    gap: '12px',
+  },
+  playerCard: {
+    minHeight: '112px',
+    border: '2px solid #334155',
+    borderRadius: '12px',
+    padding: '14px',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '4px',
+  },
+  playerName: { fontSize: '15px', fontWeight: 700, color: '#94a3b8' },
+  hpValue: { fontSize: '36px', fontWeight: 900, lineHeight: 1.1 },
+  hpLabel: { fontSize: '14px', color: '#94a3b8' },
+  activeLabel: { fontSize: '12px', color: '#38bdf8', fontWeight: 700 },
+  lastShot: { color: '#cbd5e1', fontSize: '14px' },
   hitZone: {
     backgroundColor: '#1e293b',
     border: '2px solid #334155',
