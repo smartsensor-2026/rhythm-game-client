@@ -23,6 +23,15 @@ async function ensureTable() {
       created_at INTEGER NOT NULL
     )
   `);
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS lobby_rooms (
+      room_id TEXT PRIMARY KEY,
+      game_mode TEXT NOT NULL,
+      status TEXT NOT NULL,
+      player_count INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
   tableInitialized = true;
 }
 
@@ -131,5 +140,92 @@ app.get('/signal/answer', async (c) => {
   return c.json({ sdp: answerSdp });
 });
 
+const VALID_LOBBY_MODES = new Set(['versus-player', 'versus-bot', 'versus-arduino']);
+const LOBBY_TTL_SECONDS = 90;
+
+// 5. [로비] 활성 방 목록 조회
+app.get('/lobby/rooms', async (c) => {
+  await ensureTable();
+  const threshold = Math.floor(Date.now() / 1000) - LOBBY_TTL_SECONDS;
+  await db.execute({
+    sql: 'DELETE FROM lobby_rooms WHERE updated_at < ?',
+    args: [threshold],
+  });
+
+  const res = await db.execute({
+    sql: 'SELECT room_id, game_mode, status, player_count, updated_at FROM lobby_rooms ORDER BY updated_at DESC',
+  });
+
+  return c.json({ rooms: res.rows });
+});
+
+// 6. [로비] 방 등록 또는 갱신
+app.post('/lobby/rooms', async (c) => {
+  await ensureTable();
+  const body = await c.req.json<{
+    roomId?: string;
+    gameMode?: string;
+    status?: string;
+    playerCount?: number;
+  }>();
+  const code = body.roomId?.trim().toUpperCase();
+  const gameMode = body.gameMode ?? 'versus-player';
+  const status = body.status === 'playing' ? 'playing' : 'waiting';
+  const playerCount = Number.isInteger(body.playerCount) ? Math.max(0, body.playerCount!) : 1;
+
+  if (!code || code.length !== 2 || !VALID_LOBBY_MODES.has(gameMode)) {
+    return c.json({ error: 'Invalid lobby room payload' }, 400);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  await db.execute({
+    sql: `
+      INSERT INTO lobby_rooms (room_id, game_mode, status, player_count, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(room_id) DO UPDATE SET
+        game_mode = excluded.game_mode,
+        status = excluded.status,
+        player_count = excluded.player_count,
+        updated_at = excluded.updated_at
+    `,
+    args: [code, gameMode, status, playerCount, now],
+  });
+
+  return c.json({ ok: true, roomId: code });
+});
+
+// 7. [로비] 방 heartbeat 갱신
+app.post('/lobby/heartbeat', async (c) => {
+  await ensureTable();
+  const { roomId } = await c.req.json<{ roomId?: string }>();
+  const code = roomId?.trim().toUpperCase();
+  if (!code) return c.json({ error: 'Missing roomId' }, 400);
+
+  const now = Math.floor(Date.now() / 1000);
+  const res = await db.execute({
+    sql: 'UPDATE lobby_rooms SET updated_at = ? WHERE room_id = ?',
+    args: [now, code],
+  });
+
+  if (res.rowsAffected === 0) {
+    return c.json({ error: 'Lobby room not found' }, 404);
+  }
+  return c.json({ ok: true });
+});
+
+// 8. [로비] 방 제거
+app.delete('/lobby/rooms/:code', async (c) => {
+  await ensureTable();
+  const code = c.req.param('code')?.trim().toUpperCase();
+  if (!code) return c.json({ error: 'Missing room code' }, 400);
+
+  await db.execute({
+    sql: 'DELETE FROM lobby_rooms WHERE room_id = ?',
+    args: [code],
+  });
+  return c.json({ ok: true });
+});
+
 export const GET = handle(app);
 export const POST = handle(app);
+export const DELETE = handle(app);
