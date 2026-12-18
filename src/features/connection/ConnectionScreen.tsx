@@ -41,7 +41,7 @@ export function ConnectionScreen({
             checked={gameMode === 'versus-player'}
             onChange={() => onGameModeChange('versus-player')}
           />
-          2인 대전
+          핫시트 (2인 대전)
         </label>
         <label style={styles.modeOption}>
           <input
@@ -52,6 +52,16 @@ export function ConnectionScreen({
             onChange={() => onGameModeChange('versus-bot')}
           />
           봇 대전
+        </label>
+        <label style={styles.modeOption}>
+          <input
+            type="radio"
+            name="game-mode"
+            value="versus-arduino"
+            checked={gameMode === 'versus-arduino'}
+            onChange={() => onGameModeChange('versus-arduino')}
+          />
+          멀티 아두이노
         </label>
       </fieldset>
       <div style={styles.row}>
