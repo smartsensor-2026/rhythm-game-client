@@ -8,14 +8,16 @@ import {
 import {
   parseGameErrorMessage,
   parseGameStateMessage,
+  parseLobbyStateMessage,
   type GameEvent,
   type MatchState,
 } from './utils/GameProtocol.ts';
 import { AppShell } from './components/AppShell';
 import { ConnectionScreen } from './features/connection/ConnectionScreen';
+import { LobbyScreen } from './features/connection/LobbyScreen';
 import { GameScreen } from './features/game/GameScreen';
 import { useBotTurn } from './features/game/bot/useBotTurn';
-import type { GameCommand, GameMode } from './features/game/types';
+import type { GameCommand, GameMode, LobbyState } from './features/game/types';
 import { MonitoringScreen } from './features/monitoring/MonitoringScreen';
 import type { PacketLog } from './features/monitoring/types';
 
@@ -24,6 +26,7 @@ export default function App() {
   const [gameMode, setGameMode] = useState<GameMode>('versus-player');
   const [combo, setCombo] = useState(0);
   const [currentPins, setCurrentPins] = useState<PinStateMap>({});
+  const [lobbyState, setLobbyState] = useState<LobbyState | null>(null);
   const [matchState, setMatchState] = useState<MatchState | null>(null);
   const [lastGameEvent, setLastGameEvent] = useState<GameEvent | null>(null);
   const [gameError, setGameError] = useState<string | null>(null);
@@ -65,6 +68,17 @@ export default function App() {
 
   const handleIncoming = useCallback(
     (data: string, channel: 'fast' | 'reliable') => {
+      const lobbyMessage = parseLobbyStateMessage(data);
+      if (lobbyMessage) {
+        setLobbyState({
+          phase: lobbyMessage.phase,
+          game_mode: lobbyMessage.game_mode,
+          peers: lobbyMessage.peers,
+        });
+        setGameMode(lobbyMessage.game_mode);
+        return;
+      }
+
       const gameMessage = parseGameStateMessage(data);
       if (gameMessage) {
         setMatchState(gameMessage.state);
@@ -160,11 +174,22 @@ export default function App() {
       audioCtxRef.current = new AudioContext();
     }
     audioCtxRef.current.resume();
+    setLobbyState(null);
     setMatchState(null);
     setLastGameEvent(null);
     setGameError(null);
     connect(roomCode);
   }, [connect]);
+
+  const handleLobbyModeChange = useCallback((nextMode: GameMode) => {
+    setGameMode(nextMode);
+    send(JSON.stringify({ type: 'lobby_settings', game_mode: nextMode }), 'reliable');
+    configuredGameModeRef.current = nextMode;
+  }, [send]);
+
+  const handleStartMatch = useCallback(() => {
+    send(JSON.stringify({ type: 'lobby_start' }), 'reliable');
+  }, [send]);
 
   return (
     <AppShell status={status}>
@@ -177,6 +202,14 @@ export default function App() {
           onConnect={handleConnect}
           isConnecting={status === 'connecting'}
           error={error}
+        />
+      ) : lobbyState && lobbyState.phase === 'lobby' ? (
+        <LobbyScreen
+          lobbyState={lobbyState}
+          gameMode={gameMode}
+          onGameModeChange={handleLobbyModeChange}
+          onStartMatch={handleStartMatch}
+          onDisconnect={disconnect}
         />
       ) : matchState ? (
         <GameScreen
