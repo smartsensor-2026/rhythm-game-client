@@ -247,3 +247,58 @@ export function parseGameErrorMessage(raw: string): GameErrorMessage | null {
   }
   return { type: 'game_error', error: parsed.error };
 }
+
+export interface LobbyStateMessage {
+  type: 'lobby_state';
+  phase: 'lobby' | 'playing';
+  game_mode: 'versus-player' | 'versus-bot' | 'versus-arduino';
+  peers: Array<{
+    peer_id: string;
+    kind: 'arduino' | 'browser';
+    role: 'P1' | 'P2' | 'spectator';
+  }>;
+}
+
+function isGameMode(
+  value: unknown
+): value is 'versus-player' | 'versus-bot' | 'versus-arduino' {
+  return (
+    value === 'versus-player' ||
+    value === 'versus-bot' ||
+    value === 'versus-arduino'
+  );
+}
+
+function isLobbyPeer(
+  value: unknown
+): value is LobbyStateMessage['peers'][number] {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.peer_id === 'string' &&
+    (value.kind === 'arduino' || value.kind === 'browser') &&
+    (value.role === 'P1' || value.role === 'P2' || value.role === 'spectator')
+  );
+}
+
+export function parseLobbyStateMessage(raw: string): LobbyStateMessage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+
+  if (!isRecord(parsed) || parsed.type !== 'lobby_state') return null;
+  if (parsed.phase !== 'lobby' && parsed.phase !== 'playing') return null;
+  if (!isGameMode(parsed.game_mode)) return null;
+  if (!Array.isArray(parsed.peers) || !parsed.peers.every(isLobbyPeer)) {
+    return null;
+  }
+
+  return {
+    type: 'lobby_state',
+    phase: parsed.phase,
+    game_mode: parsed.game_mode,
+    peers: parsed.peers,
+  };
+}
