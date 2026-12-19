@@ -365,6 +365,7 @@ async function main() {
         join(gameRoot, 'python', 'mock_device.py'),
         '--server',
         '--wait-for-start',
+        '--omit-start-lobby-state',
         '--seed', String(gameSeed),
       ],
       {

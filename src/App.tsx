@@ -64,6 +64,7 @@ export default function App() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const prevPinsRef = useRef<PinStateMap | null>(null);
   const lastTriggerTsRef = useRef<number | null>(null);
+  const latestStateSequenceRef = useRef(-1);
   const logIdRef = useRef(0);
   const configuredGameModeRef = useRef<GameMode | null>(null);
   const lobbyJoinSentRef = useRef(false);
@@ -99,6 +100,10 @@ export default function App() {
     (data: string, channel: 'fast' | 'reliable') => {
       const lobbyMessage = parseLobbyStateMessage(data);
       if (lobbyMessage) {
+        if (lobbyMessage.sequence !== undefined) {
+          if (lobbyMessage.sequence <= latestStateSequenceRef.current) return;
+          latestStateSequenceRef.current = lobbyMessage.sequence;
+        }
         console.info(`[WebRTC] Received lobby_state phase=${lobbyMessage.phase}`);
         setLobbyState({
           phase: lobbyMessage.phase,
@@ -108,12 +113,23 @@ export default function App() {
         setGameMode(lobbyMessage.game_mode);
         return;
       }
+      if (data.includes('"type":"lobby_state"')) {
+        console.error(`[WebRTC] Rejected lobby_state payload: ${data}`);
+      }
 
       const gameMessage = parseGameStateMessage(data);
       if (gameMessage) {
-        console.info(
-          `[WebRTC] Received game_state turn=${gameMessage.state.turn} active_player=${gameMessage.state.active_player}`
-        );
+        if (gameMessage.sequence !== undefined) {
+          if (gameMessage.sequence <= latestStateSequenceRef.current) return;
+          latestStateSequenceRef.current = gameMessage.sequence;
+        }
+        if (gameMessage.phase === 'playing') {
+          setLobbyState((current) => ({
+            phase: 'playing',
+            game_mode: current?.game_mode ?? gameMode,
+            peers: current?.peers ?? [],
+          }));
+        }
         setMatchState(gameMessage.state);
         setLastGameEvent(gameMessage.event);
         setGameError(null);
@@ -158,7 +174,7 @@ export default function App() {
         ...prev.slice(0, 19),
       ]);
     },
-    [playHitSound]
+    [gameMode, playHitSound]
   );
 
   const { status, error, connect, disconnect, send } = useWebRTCBridge({
@@ -243,6 +259,7 @@ export default function App() {
     setGameRoomCode(null);
     setIsRoomHost(false);
     setRoomError(null);
+    latestStateSequenceRef.current = -1;
     setMatchState(null);
     setLastGameEvent(null);
     setGameError(null);

@@ -48,6 +48,8 @@ export type GameEvent = PlayerActionEvent | ShotResolvedEvent;
 
 export interface GameStateMessage {
   type: 'game_state';
+  phase?: 'lobby' | 'playing';
+  sequence?: number;
   state: MatchState;
   event: GameEvent | null;
 }
@@ -223,9 +225,26 @@ export function parseGameStateMessage(raw: string): GameStateMessage | null {
   if (!isRecord(parsed) || parsed.type !== 'game_state') return null;
   if (!isMatchState(parsed.state)) return null;
   if (parsed.event !== null && !isGameEvent(parsed.event)) return null;
+  if (
+    parsed.phase !== undefined &&
+    parsed.phase !== 'lobby' &&
+    parsed.phase !== 'playing'
+  ) {
+    return null;
+  }
+  if (
+    parsed.sequence !== undefined &&
+    (typeof parsed.sequence !== 'number' ||
+      !Number.isSafeInteger(parsed.sequence) ||
+      parsed.sequence < 0)
+  ) {
+    return null;
+  }
 
   return {
     type: 'game_state',
+    phase: parsed.phase,
+    sequence: parsed.sequence,
     state: parsed.state,
     event: parsed.event,
   };
@@ -251,6 +270,7 @@ export function parseGameErrorMessage(raw: string): GameErrorMessage | null {
 export interface LobbyStateMessage {
   type: 'lobby_state';
   phase: 'lobby' | 'playing';
+  sequence?: number;
   game_mode: 'versus-player' | 'versus-bot' | 'versus-arduino';
   peers: Array<{
     peer_id: string;
@@ -291,6 +311,14 @@ export function parseLobbyStateMessage(raw: string): LobbyStateMessage | null {
   if (!isRecord(parsed) || parsed.type !== 'lobby_state') return null;
   if (parsed.phase !== 'lobby' && parsed.phase !== 'playing') return null;
   if (!isGameMode(parsed.game_mode)) return null;
+  if (
+    parsed.sequence !== undefined &&
+    (typeof parsed.sequence !== 'number' ||
+      !Number.isSafeInteger(parsed.sequence) ||
+      parsed.sequence < 0)
+  ) {
+    return null;
+  }
   if (!Array.isArray(parsed.peers) || !parsed.peers.every(isLobbyPeer)) {
     return null;
   }
@@ -298,6 +326,7 @@ export function parseLobbyStateMessage(raw: string): LobbyStateMessage | null {
   return {
     type: 'lobby_state',
     phase: parsed.phase,
+    sequence: parsed.sequence,
     game_mode: parsed.game_mode,
     peers: parsed.peers,
   };
