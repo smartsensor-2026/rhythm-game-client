@@ -1,14 +1,13 @@
 import { useEffect, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import type { GameEvent, MatchState } from '../../utils/GameProtocol';
+import { EXPLOSION_MS, FRAME_MS } from './timing';
 
 interface GameCanvasProps {
   matchState: MatchState;
   lastGameEvent: GameEvent | null;
 }
 
-const FRAME_MS = 40; // 궤적 좌표 한 칸을 지나는 시간 (클수록 느리게)
-const EXPLOSION_MS = 450;
 const JUMP_MS = 500;
 const SMOOTH_MS = 60;
 const WATER_Y = 452;

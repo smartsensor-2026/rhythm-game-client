@@ -266,6 +266,7 @@ export default function App() {
     enabled: status === 'connected' && isRoomHost,
     gameMode,
     matchState,
+    lastGameEvent,
     sendCommand: sendGameCommand,
   });
 

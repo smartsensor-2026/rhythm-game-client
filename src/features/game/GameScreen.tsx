@@ -4,6 +4,7 @@ import type { GameEvent, MatchState, PlayerId } from '../../utils/GameProtocol';
 import type { GameCommand, GameMode } from './types';
 import { GameCanvas } from './GameCanvas';
 import { PlayerStatusCard } from './PlayerStatusCard';
+import { shotDurationMs } from './timing';
 
 interface GameScreenProps {
   gameMode: GameMode;
@@ -27,6 +28,16 @@ export function GameScreen({
     matchRef.current = matchState;
   }, [matchState]);
 
+  // 포탄이 날아가는 동안은 입력을 막고, 누르고 있던 키도 끊는다
+  const lockedUntilRef = useRef(0);
+  const stopKeysRef = useRef(() => {});
+  useEffect(() => {
+    const duration = shotDurationMs(lastGameEvent);
+    if (!duration) return;
+    lockedUntilRef.current = performance.now() + duration;
+    stopKeysRef.current();
+  }, [lastGameEvent]);
+
   useEffect(() => {
     // 운영체제의 키 반복 대신 직접 일정한 간격으로 보낸다
     const held = new Map<string, number>();
@@ -35,12 +46,14 @@ export function GameScreen({
       held.delete(code);
     };
     const stopAll = () => [...held.keys()].forEach(stop);
+    stopKeysRef.current = stopAll;
 
     const onKeyDown = (event: KeyboardEvent) => {
       const command = KEY_COMMANDS[event.code];
       if (!command) return;
       event.preventDefault();
       if (event.repeat || held.has(event.code)) return;
+      if (command.action !== 'restart' && performance.now() < lockedUntilRef.current) return;
       if (command.action === 'jump') {
         const active = matchRef.current.active_player;
         if (active) sendCommand({ action: 'jump', direction: matchRef.current.players[active].facing });
