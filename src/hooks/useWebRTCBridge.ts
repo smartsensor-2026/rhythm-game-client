@@ -13,6 +13,7 @@ export type BridgeErrorCode =
   | 'ROOM_NOT_FOUND'
   | 'SIGNALING_UNAVAILABLE'
   | 'SIGNALING_SERVER_ERROR'
+  | 'SIGNALING_TIMEOUT'
   | 'SIGNALING_INVALID_RESPONSE'
   | 'REMOTE_DESCRIPTION_FAILED'
   | 'ANSWER_CREATION_FAILED'
@@ -43,6 +44,13 @@ interface Channels {
   reliable?: RTCDataChannel;
 }
 
+function createPeerId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 const ERROR_MESSAGES: Record<BridgeErrorCode, string> = {
   INVALID_ROOM_CODE:
     '올바른 방 코드를 입력해주세요.',
@@ -55,6 +63,9 @@ const ERROR_MESSAGES: Record<BridgeErrorCode, string> = {
 
   SIGNALING_SERVER_ERROR:
     '시그널링 서버에 문제가 발생했습니다. 잠시 후 다시 시도해주세요.',
+
+  SIGNALING_TIMEOUT:
+    '호스트가 연결을 수락하지 않았습니다. 방이 열려 있는지 확인해주세요.',
 
   SIGNALING_INVALID_RESPONSE:
     '시그널링 서버에서 올바르지 않은 응답을 받았습니다.',
@@ -321,6 +332,7 @@ export function useWebRTCBridge(
     disconnect();
 
     const generation = generationRef.current;
+    const peerId = createPeerId();
 
     setStatus('connecting');
     setError(null);
@@ -328,13 +340,68 @@ export function useWebRTCBridge(
     let pc: RTCPeerConnection | null = null;
 
     try {
-      // 1. 아두이노의 Offer SDP 조회
-      const offerData = await fetchJson(
-        `${signalingUrl}/offer?room=${encodeURIComponent(code)}`
+      // 1. Enqueue this browser as an independent room guest.
+      await fetchJson(
+        `${signalingUrl}/join`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomId: code, peerId }),
+        }
       );
 
       if (!isCurrent(generation)) return;
 
+      // 2. Wait for the host to publish this guest's offer.
+      const offerUrl =
+        `${signalingUrl}/peer/offer?room=${encodeURIComponent(code)}` +
+        `&peerId=${encodeURIComponent(peerId)}`;
+      let offerData: Record<string, unknown> | null = null;
+      const offerDeadline = Date.now() + 60_000;
+      while (isCurrent(generation) && Date.now() < offerDeadline) {
+        let response: Response;
+        try {
+          response = await fetch(offerUrl);
+        } catch (cause) {
+          throw {
+            code: 'SIGNALING_UNAVAILABLE' as BridgeErrorCode,
+            cause,
+          };
+        }
+
+        if (response.status === 204) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          continue;
+        }
+        if (response.status === 404) {
+          throw { code: 'ROOM_NOT_FOUND' as BridgeErrorCode };
+        }
+        if (!response.ok) {
+          throw {
+            code: response.status >= 500
+              ? 'SIGNALING_SERVER_ERROR'
+              : 'SIGNALING_INVALID_RESPONSE',
+            cause: new Error(`HTTP ${response.status}`),
+          };
+        }
+        try {
+          offerData = await response.json() as Record<string, unknown>;
+        } catch (cause) {
+          throw {
+            code: 'SIGNALING_INVALID_RESPONSE' as BridgeErrorCode,
+            cause,
+          };
+        }
+        break;
+      }
+
+      if (!isCurrent(generation)) return;
+      if (!offerData) {
+        throw {
+          code: 'SIGNALING_TIMEOUT' as BridgeErrorCode,
+          cause: new Error('Timed out waiting for the host to create an offer.'),
+        };
+      }
       if (!offerData?.sdp) {
         throw {
           code: 'SIGNALING_INVALID_RESPONSE' as BridgeErrorCode,
@@ -342,7 +409,7 @@ export function useWebRTCBridge(
         };
       }
 
-      // 2. PeerConnection 생성
+      // 3. PeerConnection 생성
       pc = new RTCPeerConnection({
         iceServers: [
           { urls: 'stun:stun.l.google.com:19302' },
@@ -351,7 +418,7 @@ export function useWebRTCBridge(
 
       pcRef.current = pc;
 
-      // 3. DataChannel 수신
+      // 4. DataChannel 수신
       pc.ondatachannel = (event) => {
         if (!isCurrent(generation)) {
           event.channel.close();
@@ -408,7 +475,7 @@ export function useWebRTCBridge(
         };
       };
 
-      // 4. PeerConnection 상태 감시
+      // 5. PeerConnection 상태 감시
       pc.onconnectionstatechange = () => {
         if (!isCurrent(generation)) return;
 
@@ -439,7 +506,7 @@ export function useWebRTCBridge(
         }
       };
 
-      // 5. ICE 상태 감시
+      // 6. ICE 상태 감시
       pc.oniceconnectionstatechange = () => {
         if (!isCurrent(generation)) return;
 
@@ -449,7 +516,7 @@ export function useWebRTCBridge(
         );
       };
 
-      // 6. Remote Offer 설정
+      // 7. Remote Offer 설정
       try {
         const remoteSdp = offerData.sdp as RTCSessionDescriptionInit;
         const remoteCandidates = (remoteSdp.sdp ?? '')
@@ -470,7 +537,7 @@ export function useWebRTCBridge(
 
       if (!isCurrent(generation)) return;
 
-      // 7. Answer 생성
+      // 8. Answer 생성
       let answer: RTCSessionDescriptionInit;
 
       try {
@@ -484,7 +551,7 @@ export function useWebRTCBridge(
 
       if (!isCurrent(generation)) return;
 
-      // 8. Local Description 설정
+      // 9. Local Description 설정
       try {
         await pc.setLocalDescription(answer);
       } catch (cause) {
@@ -496,7 +563,7 @@ export function useWebRTCBridge(
 
       if (!isCurrent(generation)) return;
 
-      // 9. ICE Gathering 완료 대기
+      // 10. ICE Gathering 완료 대기
       try {
         await waitForIceGathering(
           pc,
@@ -524,12 +591,12 @@ export function useWebRTCBridge(
         .filter((l) => l.startsWith('a=candidate:'));
       console.info('[WebRTC] Local answer candidates:', localCandidates);
 
-      // 10. Answer 전송
+      // 11. Answer 전송
       let answerResponse;
 
       try {
         answerResponse = await fetch(
-          `${signalingUrl}/answer`,
+          `${signalingUrl}/peer/answer`,
           {
             method: 'POST',
             headers: {
@@ -537,6 +604,7 @@ export function useWebRTCBridge(
             },
             body: JSON.stringify({
               roomId: code,
+              peerId,
               sdp: pc.localDescription,
             }),
           }
