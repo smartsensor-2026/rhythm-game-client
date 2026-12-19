@@ -2,7 +2,7 @@ import { useState, type CSSProperties } from 'react';
 import type { GameMode, LobbyState } from '../game/types';
 
 interface LobbyScreenProps {
-  lobbyState: LobbyState;
+  lobbyState: LobbyState | null;
   gameMode: GameMode;
   gameRoomCode: string | null;
   isRoomHost: boolean;
@@ -35,6 +35,7 @@ export function LobbyScreen({
   onDisconnect,
 }: LobbyScreenProps) {
   const [joinCode, setJoinCode] = useState('');
+  const lobbyPhase = lobbyState?.phase ?? 'lobby';
 
   if (!gameRoomCode) {
     return (
@@ -89,7 +90,7 @@ export function LobbyScreen({
         </span>
       </div>
       <p style={styles.label}>
-        {lobbyState.phase === 'playing' ? '게임 진행 중' : 'Arduino 컨트롤러 연결됨 · 같은 방 참가자를 기다리는 중'}
+        {lobbyPhase === 'playing' ? '게임 진행 중' : 'Arduino 컨트롤러 연결됨 · 같은 방 참가자를 기다리는 중'}
       </p>
       {roomError && <p style={styles.error}>{roomError}</p>}
 
@@ -110,22 +111,28 @@ export function LobbyScreen({
         ))}
       </fieldset>
 
-      <div style={styles.peerList}>
-        <p style={styles.label}>연결된 기기 ({lobbyState.peers.length})</p>
-        {lobbyState.peers.map((peer) => (
-          <div key={peer.peer_id} style={styles.peerRow}>
-            <span>
-              {peer.peer_id} ({peer.kind === 'arduino' ? 'Arduino' : 'Browser'})
-            </span>
-            <span style={styles.roleBadge}>{peer.role}</span>
-          </div>
-        ))}
-      </div>
+      {lobbyState && lobbyState.peers.length > 0 ? (
+        <div style={styles.peerList}>
+          <p style={styles.label}>연결된 기기 ({lobbyState.peers.length})</p>
+          {lobbyState.peers.map((peer) => (
+            <div key={peer.peer_id} style={styles.peerRow}>
+              <span>
+                {peer.peer_id} ({peer.kind === 'arduino' ? 'Arduino' : 'Browser'})
+              </span>
+              <span style={styles.roleBadge}>{peer.role}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p style={styles.label} data-testid="peer-list-pending">
+          연결 기기 정보를 불러오는 중...
+        </p>
+      )}
 
       <div style={styles.actions}>
         {isRoomHost && (
           <button onClick={onStartMatch} style={styles.primaryButton}>
-            {lobbyState.phase === 'playing' ? '새 매치 시작' : '게임 시작'}
+            {lobbyPhase === 'playing' ? '새 매치 시작' : '게임 시작'}
           </button>
         )}
         <button onClick={onDisconnect} style={styles.dangerButton}>

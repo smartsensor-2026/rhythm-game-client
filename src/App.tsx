@@ -99,6 +99,7 @@ export default function App() {
     (data: string, channel: 'fast' | 'reliable') => {
       const lobbyMessage = parseLobbyStateMessage(data);
       if (lobbyMessage) {
+        console.info(`[WebRTC] Received lobby_state phase=${lobbyMessage.phase}`);
         setLobbyState({
           phase: lobbyMessage.phase,
           game_mode: lobbyMessage.game_mode,
@@ -110,6 +111,9 @@ export default function App() {
 
       const gameMessage = parseGameStateMessage(data);
       if (gameMessage) {
+        console.info(
+          `[WebRTC] Received game_state turn=${gameMessage.state.turn} active_player=${gameMessage.state.active_player}`
+        );
         setMatchState(gameMessage.state);
         setLastGameEvent(gameMessage.event);
         setGameError(null);
@@ -367,7 +371,7 @@ export default function App() {
       ) : status === 'connected' &&
         (lobbyState?.phase === 'lobby' || (!lobbyState && !matchState)) ? (
         <LobbyScreen
-          lobbyState={lobbyState ?? { phase: 'lobby', game_mode: gameMode, peers: [] }}
+          lobbyState={lobbyState}
           gameMode={gameMode}
           gameRoomCode={gameRoomCode}
           isRoomHost={isRoomHost}

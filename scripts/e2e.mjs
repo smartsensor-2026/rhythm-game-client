@@ -161,6 +161,16 @@ async function waitForHttp(url, child, timeoutMs = 30_000) {
   throw new Error(`Server did not become ready at ${url}: ${lastError}`);
 }
 
+async function waitForPeerCount(peerIds, expectedCount, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (peerIds.size < expectedCount && Date.now() < deadline) {
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+  }
+  if (peerIds.size < expectedCount) {
+    throw new Error(`Timed out waiting for ${expectedCount} connected WebRTC peers.`);
+  }
+}
+
 async function stopProcess(child, closeInput = false) {
   if (!child || child.exitCode !== null) return;
   if (closeInput && child.stdin && !child.stdin.destroyed) {
@@ -273,6 +283,13 @@ async function main() {
       { cwd: bridgeRoot, stdio: ['pipe', 'pipe', 'pipe'] }
     );
     const bridgeEvents = new JsonEventSource(goBridge.stdout, 'Go bridge');
+    const connectedPeerIds = new Set();
+    bridgeEvents.on('connected', (event) => {
+      if (event.peer_id) connectedPeerIds.add(event.peer_id);
+    });
+    bridgeEvents.on('disconnected', (event) => {
+      connectedPeerIds.delete(event.peer_id);
+    });
     const readyEvent = await bridgeEvents.waitFor('ready');
 
     browser = await chromium.launch({ headless: true });
@@ -291,7 +308,7 @@ async function main() {
     await page.getByText('CONNECTED', { exact: true }).waitFor({
       timeout: 60_000,
     });
-    await bridgeEvents.waitFor('connected', 60_000);
+    await waitForPeerCount(connectedPeerIds, 1);
 
     try {
       await page.getByTestId('lobby-room-selection').waitFor({ timeout: 10_000 });
@@ -301,10 +318,9 @@ async function main() {
     }
     await page.getByRole('button', { name: '방 만들기' }).click();
     await page.getByTestId('lobby-screen').waitFor();
-    if (botScenario) {
-      await page.getByLabel('봇 대전').check();
-    } else if (multiPeerScenario) {
-      await page.getByLabel('멀티 아두이노 (2대)').check();
+    await page.getByTestId('peer-list-pending').waitFor();
+    if (await page.getByText('연결된 기기 (0)', { exact: true }).count()) {
+      throw new Error('The lobby showed zero connected devices before receiving host state.');
     }
     const gameRoomBadge = await page.getByTestId('game-room-badge').innerText();
     const gameRoomCode = gameRoomBadge.match(/방 ([A-Z0-9]{2})/)?.[1];
@@ -318,7 +334,7 @@ async function main() {
       await secondPage.getByText('CONNECTED', { exact: true }).waitFor({
         timeout: 60_000,
       });
-      await bridgeEvents.waitFor('connected', 60_000);
+      await waitForPeerCount(connectedPeerIds, 2);
       await secondPage.getByTestId('lobby-room-selection').waitFor();
       await secondPage.getByTestId('game-room-code-input').fill(gameRoomCode);
       await secondPage.getByRole('button', { name: '방 들어가기' }).click();
@@ -340,7 +356,7 @@ async function main() {
       );
       const p2BridgeEvents = new JsonEventSource(p2Bridge.stdout, 'P2 Arduino bridge');
       await p2BridgeEvents.waitFor('connected', 60_000);
-      await bridgeEvents.waitFor('connected', 60_000);
+      await waitForPeerCount(connectedPeerIds, 3);
     }
 
     const mockDevice = startProcess(
@@ -348,6 +364,7 @@ async function main() {
       [
         join(gameRoot, 'python', 'mock_device.py'),
         '--server',
+        '--wait-for-start',
         '--seed', String(gameSeed),
       ],
       {
@@ -415,13 +432,16 @@ async function main() {
         if (!goBridge.stdin || goBridge.stdin.destroyed) {
           throw new Error('Go bridge stdin closed before mock state was sent.');
         }
-        goBridge.stdin.write(
-          `${JSON.stringify({
-            cmd: 'send',
-            channel: 'reliable',
-            data: line,
-          })}\n`
-        );
+        for (const peerId of connectedPeerIds) {
+          goBridge.stdin.write(
+            `${JSON.stringify({
+              cmd: 'send',
+              peer_id: peerId,
+              channel: 'reliable',
+              data: line,
+            })}\n`
+          );
+        }
         if (
           packet.type === 'game_state' &&
           packet.state.status === 'game_over'
@@ -432,6 +452,12 @@ async function main() {
       }
     })().catch(failMatch);
 
+    if (botScenario) {
+      await page.getByLabel('봇 대전').check();
+    } else if (multiPeerScenario) {
+      await page.getByLabel('멀티 아두이노 (2대)').check();
+    }
+    await page.getByRole('button', { name: '게임 시작' }).click();
     await page.getByTestId('game-canvas').waitFor({ timeout: 10_000 });
     if (secondPage) {
       await secondPage.getByTestId('game-canvas').waitFor({ timeout: 10_000 });
