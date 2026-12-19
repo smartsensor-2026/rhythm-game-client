@@ -16,7 +16,7 @@ export interface MatchState {
   turn: number;
   active_player: PlayerId | null;
   players: Record<PlayerId, PlayerGameState>;
-  terrain: number[];
+  terrain: number[][]; // 가로 칸마다 [위, 아래, 위, 아래, ...]
   seed: number;
   winner: PlayerId | null;
   draw: boolean;
@@ -90,12 +90,12 @@ function isPlayerState(value: unknown): value is PlayerGameState {
   if (!isRecord(value)) return false;
   return (
     isIntegerInRange(value.x, 0, 639) &&
-    isIntegerInRange(value.y, 0, 464) &&
+    isIntegerInRange(value.y, -80, 464) &&
     (value.facing === -1 || value.facing === 1) &&
     isIntegerInRange(value.hp, 0, 100) &&
     isIntegerInRange(value.angle, -45, 90) &&
     isIntegerInRange(value.power, 0, 100) &&
-    isIntegerInRange(value.move_remaining, 0, 80) &&
+    isIntegerInRange(value.move_remaining, 0, 120) &&
     typeof value.jump_available === 'boolean'
   );
 }
@@ -118,13 +118,13 @@ function isPlayerActionEvent(value: unknown): value is PlayerActionEvent {
     case 'moved':
       return (
         isIntegerInRange(value.distance, 0, 8) &&
-        isIntegerInRange(value.move_remaining, 0, 80)
+        isIntegerInRange(value.move_remaining, 0, 120)
       );
     case 'jumped':
       return (
         isIntegerInRange(value.distance, 0, 24) &&
         value.jump_available === false &&
-        isIntegerInRange(value.move_remaining, 0, 80)
+        isIntegerInRange(value.move_remaining, 0, 120)
       );
     case 'aim_changed':
       return isIntegerInRange(value.angle, -45, 90);
@@ -186,7 +186,12 @@ function isMatchState(value: unknown): value is MatchState {
     value.turn < 1 ||
     !Array.isArray(value.terrain) ||
     value.terrain.length !== 640 ||
-    !value.terrain.every((height) => isIntegerInRange(height, 280, 479)) ||
+    !value.terrain.every(
+      (column) =>
+        Array.isArray(column) &&
+        column.length % 2 === 0 &&
+        column.every((edge) => isIntegerInRange(edge, 0, 480))
+    ) ||
     !Number.isInteger(value.seed) ||
     typeof value.seed !== 'number' ||
     !isOptionalPlayerId(value.winner) ||

@@ -2,7 +2,7 @@ import type { MatchState, PlayerGameState } from '../../../utils/GameProtocol';
 import type { GameCommand } from '../types';
 
 const WIDTH = 640;
-const HEIGHT = 480;
+const WATER_Y = 452;
 const TANK_HALF_WIDTH = 12;
 const TANK_HEIGHT = 16;
 const MUZZLE_OFFSET = TANK_HALF_WIDTH + 2;
@@ -154,15 +154,15 @@ function simulateShot(
     y += velocityY;
     velocityY += GRAVITY;
 
-    if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) {
+    if (x < 0 || x >= WIDTH || y >= WATER_Y) {
       return { targetDamage: 0, selfDamage: 0 };
     }
 
     const terrainX = Math.max(0, Math.min(WIDTH - 1, Math.round(x)));
     const impact = isDirectHit(x, y, target)
       ? [Math.round(x), Math.round(y)] as const
-      : y >= state.terrain[terrainX]
-        ? [Math.round(x), state.terrain[terrainX]] as const
+      : isSolid(state.terrain[terrainX], y)
+        ? [Math.round(x), Math.round(y)] as const
         : null;
 
     if (impact) {
@@ -177,6 +177,13 @@ function simulateShot(
   }
 
   return { targetDamage: 0, selfDamage: 0 };
+}
+
+function isSolid(column: number[], y: number): boolean {
+  for (let i = 0; i < column.length; i += 2) {
+    if (y >= column[i] && y < column[i + 1]) return true;
+  }
+  return false;
 }
 
 function isDirectHit(

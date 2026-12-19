@@ -454,6 +454,7 @@ export default function App() {
           lastGameEvent={lastGameEvent}
           gameError={gameError}
           onDisconnect={handleDisconnect}
+          sendCommand={sendGameCommand}
         />
       ) : (
         <MonitoringScreen
