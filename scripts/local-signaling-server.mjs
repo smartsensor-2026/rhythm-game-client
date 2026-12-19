@@ -2,7 +2,12 @@ import { createServer } from 'node:http';
 
 const port = Number(process.env.E2E_SIGNALING_PORT ?? 4174);
 const roomTtlMs = 60_000;
+const sessionTtlMs = 30 * 60_000;
+const peerTtlMs = 5 * 60_000;
+const lobbyTtlMs = 90_000;
 const rooms = new Map();
+const sessions = new Map();
+const lobbies = new Map();
 
 function respond(res, status, body) {
   res.writeHead(status, {
@@ -18,6 +23,26 @@ function removeExpiredRooms() {
   const expiryTime = Date.now() - roomTtlMs;
   for (const [roomId, room] of rooms) {
     if (room.createdAt < expiryTime) rooms.delete(roomId);
+  }
+}
+
+function removeExpiredSessions() {
+  const now = Date.now();
+  for (const [roomId, session] of sessions) {
+    if (session.updatedAt < now - sessionTtlMs) {
+      sessions.delete(roomId);
+      continue;
+    }
+    for (const [peerId, peer] of session.peers) {
+      if (peer.updatedAt < now - peerTtlMs) session.peers.delete(peerId);
+    }
+  }
+}
+
+function removeExpiredLobbies() {
+  const expiryTime = Date.now() - lobbyTtlMs;
+  for (const [roomId, lobby] of lobbies) {
+    if (lobby.updatedAt < expiryTime) lobbies.delete(roomId);
   }
 }
 
@@ -50,6 +75,23 @@ function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function validPeerId(value) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 256;
+}
+
+function validSdp(value) {
+  return (typeof value === 'string' && value.length > 0) || isRecord(value);
+}
+
+function respondNoContent(res) {
+  res.writeHead(204, {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  });
+  res.end();
+}
+
 async function handle(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -64,6 +106,321 @@ async function handle(req, res) {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
   if (req.method === 'GET' && url.pathname === '/api/health') {
     respond(res, 200, { status: 'ok' });
+    return;
+  }
+
+  if (url.pathname === '/api/lobby/rooms/create' && req.method === 'POST') {
+    let payload;
+    try {
+      payload = await readJson(req);
+    } catch (error) {
+      reportInvalidBody(res, error);
+      return;
+    }
+    if (!isRecord(payload)) {
+      respond(res, 400, { error: 'Expected a JSON object' });
+      return;
+    }
+    const roomId = typeof payload.roomId === 'string'
+      ? payload.roomId.trim().toUpperCase()
+      : '';
+    const validModes = ['versus-player', 'versus-bot', 'versus-arduino'];
+    if (!/^[A-Z0-9]{2}$/.test(roomId) || !validModes.includes(payload.gameMode)) {
+      respond(res, 400, { error: 'Invalid lobby room payload' });
+      return;
+    }
+
+    removeExpiredLobbies();
+    if (lobbies.has(roomId)) {
+      respond(res, 409, { error: 'Room code already in use' });
+      return;
+    }
+    const now = Date.now();
+    lobbies.set(roomId, {
+      gameMode: payload.gameMode,
+      status: 'waiting',
+      playerCount: 1,
+      updatedAt: now,
+    });
+    respond(res, 200, { ok: true, roomId });
+    return;
+  }
+
+  if (url.pathname === '/api/lobby/heartbeat' && req.method === 'POST') {
+    let payload;
+    try {
+      payload = await readJson(req);
+    } catch (error) {
+      reportInvalidBody(res, error);
+      return;
+    }
+    const roomId = isRecord(payload) && typeof payload.roomId === 'string'
+      ? payload.roomId.trim().toUpperCase()
+      : '';
+    removeExpiredLobbies();
+    const lobby = lobbies.get(roomId);
+    if (!lobby) {
+      respond(res, 404, { error: 'Lobby room not found' });
+      return;
+    }
+    lobby.updatedAt = Date.now();
+    respond(res, 200, { ok: true });
+    return;
+  }
+
+  const joinLobbyMatch = url.pathname.match(/^\/api\/lobby\/rooms\/([A-Z0-9]{2})\/join$/i);
+  if (joinLobbyMatch && req.method === 'POST') {
+    removeExpiredLobbies();
+    const roomId = joinLobbyMatch[1].toUpperCase();
+    const lobby = lobbies.get(roomId);
+    if (!lobby) {
+      respond(res, 404, { error: 'Lobby room not found or expired' });
+      return;
+    }
+    lobby.playerCount += 1;
+    lobby.updatedAt = Date.now();
+    respond(res, 200, {
+      ok: true,
+      room_id: roomId,
+      game_mode: lobby.gameMode,
+      status: lobby.status,
+      player_count: lobby.playerCount,
+    });
+    return;
+  }
+
+  if (url.pathname === '/api/signal/session' && req.method === 'POST') {
+    let payload;
+    try {
+      payload = await readJson(req);
+    } catch (error) {
+      reportInvalidBody(res, error);
+      return;
+    }
+    if (!isRecord(payload)) {
+      respond(res, 400, { error: 'Expected a JSON object' });
+      return;
+    }
+
+    const roomId = typeof payload.roomId === 'string'
+      ? payload.roomId.trim().toUpperCase()
+      : '';
+    if (!/^[A-Z0-9]{2}$/.test(roomId)) {
+      respond(res, 400, { error: 'Invalid roomId' });
+      return;
+    }
+
+    removeExpiredSessions();
+    if (sessions.has(roomId)) {
+      respond(res, 409, { error: 'Room code already in use' });
+      return;
+    }
+    const now = Date.now();
+    sessions.set(roomId, { createdAt: now, updatedAt: now, peers: new Map() });
+    respond(res, 200, { ok: true, roomId });
+    return;
+  }
+
+  if (url.pathname === '/api/signal/join' && req.method === 'POST') {
+    let payload;
+    try {
+      payload = await readJson(req);
+    } catch (error) {
+      reportInvalidBody(res, error);
+      return;
+    }
+    if (!isRecord(payload)) {
+      respond(res, 400, { error: 'Expected a JSON object' });
+      return;
+    }
+
+    const roomId = typeof payload.roomId === 'string'
+      ? payload.roomId.trim().toUpperCase()
+      : '';
+    const peerId = payload.peerId;
+    if (!/^[A-Z0-9]{2}$/.test(roomId) || !validPeerId(peerId)) {
+      respond(res, 400, { error: 'Invalid roomId or peerId' });
+      return;
+    }
+    removeExpiredSessions();
+    const session = sessions.get(roomId);
+    if (!session) {
+      respond(res, 404, { error: 'Room not found or expired' });
+      return;
+    }
+
+    const now = Date.now();
+    if (!session.peers.has(peerId)) {
+      session.peers.set(peerId, {
+        state: 'requested',
+        offer: null,
+        answer: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    session.updatedAt = now;
+    respond(res, 200, { ok: true, roomId, peerId });
+    return;
+  }
+
+  if (url.pathname === '/api/signal/joins' && req.method === 'GET') {
+    const roomId = (url.searchParams.get('room') ?? '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{2}$/.test(roomId)) {
+      respond(res, 400, { error: 'Invalid room query' });
+      return;
+    }
+    removeExpiredSessions();
+    const session = sessions.get(roomId);
+    if (!session) {
+      respond(res, 404, { error: 'Room not found or expired' });
+      return;
+    }
+    const now = Date.now();
+    session.updatedAt = now;
+    for (const peer of session.peers.values()) {
+      if (peer.state === 'requested') peer.updatedAt = now;
+    }
+    const peers = [...session.peers]
+      .filter(([, peer]) => peer.state === 'requested')
+      .map(([peerId]) => peerId);
+    respond(res, 200, { peers });
+    return;
+  }
+
+  if (url.pathname === '/api/signal/peer/offer' && req.method === 'POST') {
+    let payload;
+    try {
+      payload = await readJson(req);
+    } catch (error) {
+      reportInvalidBody(res, error);
+      return;
+    }
+    if (!isRecord(payload)) {
+      respond(res, 400, { error: 'Expected a JSON object' });
+      return;
+    }
+
+    const roomId = typeof payload.roomId === 'string'
+      ? payload.roomId.trim().toUpperCase()
+      : '';
+    const peerId = payload.peerId;
+    if (!/^[A-Z0-9]{2}$/.test(roomId) || !validPeerId(peerId) || !validSdp(payload.sdp)) {
+      respond(res, 400, { error: 'Invalid roomId, peerId, or sdp' });
+      return;
+    }
+    removeExpiredSessions();
+    const session = sessions.get(roomId);
+    if (!session) {
+      respond(res, 404, { error: 'Room not found or expired' });
+      return;
+    }
+    const peer = session.peers.get(peerId);
+    if (!peer) {
+      respond(res, 404, { error: 'Peer not found' });
+      return;
+    }
+    const now = Date.now();
+    peer.state = 'offered';
+    peer.offer = payload.sdp;
+    peer.updatedAt = now;
+    session.updatedAt = now;
+    respond(res, 200, { ok: true });
+    return;
+  }
+
+  if (url.pathname === '/api/signal/peer/offer' && req.method === 'GET') {
+    const roomId = (url.searchParams.get('room') ?? '').trim().toUpperCase();
+    const peerId = url.searchParams.get('peerId');
+    if (!/^[A-Z0-9]{2}$/.test(roomId) || !validPeerId(peerId)) {
+      respond(res, 400, { error: 'Invalid room or peerId query' });
+      return;
+    }
+    removeExpiredSessions();
+    const session = sessions.get(roomId);
+    if (!session) {
+      respond(res, 404, { error: 'Room not found or expired' });
+      return;
+    }
+    const now = Date.now();
+    session.updatedAt = now;
+    const peer = session.peers.get(peerId);
+    if (peer) peer.updatedAt = now;
+    if (!peer?.offer) {
+      respondNoContent(res);
+      return;
+    }
+    respond(res, 200, { sdp: peer.offer });
+    return;
+  }
+
+  if (url.pathname === '/api/signal/peer/answer' && req.method === 'POST') {
+    let payload;
+    try {
+      payload = await readJson(req);
+    } catch (error) {
+      reportInvalidBody(res, error);
+      return;
+    }
+    if (!isRecord(payload)) {
+      respond(res, 400, { error: 'Expected a JSON object' });
+      return;
+    }
+
+    const roomId = typeof payload.roomId === 'string'
+      ? payload.roomId.trim().toUpperCase()
+      : '';
+    const peerId = payload.peerId;
+    if (!/^[A-Z0-9]{2}$/.test(roomId) || !validPeerId(peerId) || !validSdp(payload.sdp)) {
+      respond(res, 400, { error: 'Invalid roomId, peerId, or sdp' });
+      return;
+    }
+    removeExpiredSessions();
+    const session = sessions.get(roomId);
+    if (!session) {
+      respond(res, 404, { error: 'Room not found or expired' });
+      return;
+    }
+    const peer = session.peers.get(peerId);
+    if (!peer) {
+      respond(res, 404, { error: 'Peer not found' });
+      return;
+    }
+    if (!peer.offer) {
+      respond(res, 409, { error: 'Peer offer is not ready' });
+      return;
+    }
+    const now = Date.now();
+    peer.state = 'answered';
+    peer.answer = payload.sdp;
+    peer.updatedAt = now;
+    session.updatedAt = now;
+    respond(res, 200, { ok: true });
+    return;
+  }
+
+  if (url.pathname === '/api/signal/peer/answer' && req.method === 'GET') {
+    const roomId = (url.searchParams.get('room') ?? '').trim().toUpperCase();
+    const peerId = url.searchParams.get('peerId');
+    if (!/^[A-Z0-9]{2}$/.test(roomId) || !validPeerId(peerId)) {
+      respond(res, 400, { error: 'Invalid room or peerId query' });
+      return;
+    }
+    removeExpiredSessions();
+    const session = sessions.get(roomId);
+    if (!session) {
+      respond(res, 404, { error: 'Room not found or expired' });
+      return;
+    }
+    const peer = session.peers.get(peerId);
+    if (!peer || peer.answer === null) {
+      respondNoContent(res);
+      return;
+    }
+    const answer = peer.answer;
+    peer.answer = null;
+    peer.updatedAt = Date.now();
+    respond(res, 200, { sdp: answer });
     return;
   }
 

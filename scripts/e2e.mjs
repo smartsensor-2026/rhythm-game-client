@@ -17,6 +17,7 @@ const signalingUrl = `http://127.0.0.1:${signalingPort}/api/signal`;
 const pythonExecutable = process.env.PYTHON ?? 'python';
 const botScenario = process.argv.includes('--bot');
 const movementScenario = process.argv.includes('--movement');
+const multiPeerScenario = process.argv.includes('--multi');
 const seedArgument = process.argv.find((argument) => argument.startsWith('--seed='));
 const gameSeed = seedArgument ? Number(seedArgument.slice('--seed='.length)) : 1;
 const children = [];
@@ -219,6 +220,8 @@ async function main() {
   );
   let browser;
   let goBridge;
+  let p2Bridge;
+  let secondPage;
 
   try {
     console.log('[e2e] Building the real Go WebRTC bridge...');
@@ -283,15 +286,62 @@ async function main() {
       console.error('[browser] uncaught error:', error);
     });
     await page.goto(`http://127.0.0.1:${clientPort}`);
-    await page.getByLabel('LED 매트릭스 2글자 방 코드').fill(readyEvent.room);
-    if (botScenario) {
-      await page.getByLabel('봇 대전').check();
-    }
+    await page.getByLabel('Arduino 컨트롤러 2글자 연결 코드').fill(readyEvent.room);
     await page.getByRole('button', { name: 'P2P 연결' }).click();
     await page.getByText('CONNECTED', { exact: true }).waitFor({
       timeout: 60_000,
     });
     await bridgeEvents.waitFor('connected', 60_000);
+
+    try {
+      await page.getByTestId('lobby-room-selection').waitFor({ timeout: 10_000 });
+    } catch (error) {
+      console.error('[e2e] client view after controller connection:', await page.locator('body').innerText());
+      throw error;
+    }
+    await page.getByRole('button', { name: '방 만들기' }).click();
+    await page.getByTestId('lobby-screen').waitFor();
+    if (botScenario) {
+      await page.getByLabel('봇 대전').check();
+    } else if (multiPeerScenario) {
+      await page.getByLabel('멀티 아두이노 (2대)').check();
+    }
+    const gameRoomBadge = await page.getByTestId('game-room-badge').innerText();
+    const gameRoomCode = gameRoomBadge.match(/방 ([A-Z0-9]{2})/)?.[1];
+    if (!gameRoomCode) throw new Error(`Could not read game room code: ${gameRoomBadge}`);
+
+    if (multiPeerScenario) {
+      secondPage = await browser.newPage();
+      await secondPage.goto(`http://127.0.0.1:${clientPort}`);
+      await secondPage.getByLabel('Arduino 컨트롤러 2글자 연결 코드').fill(readyEvent.room);
+      await secondPage.getByRole('button', { name: 'P2P 연결' }).click();
+      await secondPage.getByText('CONNECTED', { exact: true }).waitFor({
+        timeout: 60_000,
+      });
+      await bridgeEvents.waitFor('connected', 60_000);
+      await secondPage.getByTestId('lobby-room-selection').waitFor();
+      await secondPage.getByTestId('game-room-code-input').fill(gameRoomCode);
+      await secondPage.getByRole('button', { name: '방 들어가기' }).click();
+      await secondPage.getByTestId('lobby-screen').waitFor();
+      await secondPage.getByTestId('game-room-badge').filter({ hasText: gameRoomCode }).waitFor();
+
+      p2Bridge = startProcess(
+        bridgeExecutable,
+        [
+          '--url', signalingUrl,
+          '--room', readyEvent.room,
+          '--mdns', 'disabled',
+          '--port-min', '0',
+          '--port-max', '0',
+          '--tcp-port', '0',
+          '--reconnect=false',
+        ],
+        { cwd: bridgeRoot, stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+      const p2BridgeEvents = new JsonEventSource(p2Bridge.stdout, 'P2 Arduino bridge');
+      await p2BridgeEvents.waitFor('connected', 60_000);
+      await bridgeEvents.waitFor('connected', 60_000);
+    }
 
     const mockDevice = startProcess(
       pythonExecutable,
@@ -324,7 +374,23 @@ async function main() {
         failMatch(new Error('Mock Arduino stdin closed before receiving a command.'));
         return;
       }
-      mockDevice.stdin.write(`${event.data}\n`);
+      let packet;
+      try {
+        packet = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (packet.type === 'lobby_join') return;
+      if (packet.type === 'sensor_input') {
+        packet = {
+          type: 'sensor_input',
+          sensor: packet.event,
+          x: packet.x,
+          y: packet.y,
+          power: packet.power,
+        };
+      }
+      mockDevice.stdin.write(`${JSON.stringify(packet)}\n`);
     });
     const mockLines = createInterface({ input: mockDevice.stdout });
     let p1Move = null;
@@ -367,6 +433,9 @@ async function main() {
     })().catch(failMatch);
 
     await page.getByTestId('game-canvas').waitFor({ timeout: 10_000 });
+    if (secondPage) {
+      await secondPage.getByTestId('game-canvas').waitFor({ timeout: 10_000 });
+    }
     await withTimeout(
       gameSettingsReady,
       10_000,
@@ -421,6 +490,30 @@ async function main() {
       }
 
       console.log('[e2e] PASS: movement and jump reached the engine over WebRTC.');
+      return;
+    }
+
+    if (multiPeerScenario) {
+      sendSensorInput(mockDevice, { sensor: 'fire' });
+      await page.getByTestId('match-status').filter({ hasText: 'P2 차례' }).waitFor();
+      await secondPage.getByTestId('match-status').filter({ hasText: 'P2 차례' }).waitFor();
+
+      p2Bridge.stdin.write(`${JSON.stringify({
+        cmd: 'send',
+        channel: 'reliable',
+        data: JSON.stringify({ type: 'sensor_input', event: 'fire' }),
+      })}\n`);
+      await page.getByTestId('match-status').filter({ hasText: 'P1 차례' }).waitFor();
+      await secondPage.getByTestId('match-status').filter({ hasText: 'P1 차례' }).waitFor();
+
+      mockDevice.stdin.end();
+      await mockOutputTask;
+      const [mockExitCode] = await mockExit;
+      if (mockExitCode !== 0) {
+        throw new Error(`Mock Arduino exited with code ${mockExitCode}.`);
+      }
+
+      console.log('[e2e] PASS: two browsers and a P2 Arduino shared one WebRTC game room.');
       return;
     }
 
@@ -490,6 +583,7 @@ async function main() {
     console.log('[e2e] PASS: real WebRTC delivered the complete P1-win match.');
   } finally {
     await browser?.close();
+    await stopProcess(p2Bridge, true);
     await stopProcess(goBridge, true);
     for (const child of children.reverse()) {
       await stopProcess(child);
