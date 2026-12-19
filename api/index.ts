@@ -48,9 +48,14 @@ async function ensureTable() {
       game_mode TEXT NOT NULL,
       status TEXT NOT NULL,
       player_count INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      host_device_room_id TEXT
     )
   `);
+  const lobbyColumns = await db.execute('PRAGMA table_info(lobby_rooms)');
+  if (!lobbyColumns.rows.some((column) => column.name === 'host_device_room_id')) {
+    await db.execute('ALTER TABLE lobby_rooms ADD COLUMN host_device_room_id TEXT');
+  }
   tableInitialized = true;
 }
 
@@ -439,9 +444,13 @@ app.post('/lobby/rooms/create', async (c) => {
   if (!isRecord(body)) return c.json({ error: 'Expected a JSON object' }, 400);
 
   const code = normalizeRoomId(body.roomId);
+  const hostDeviceRoomId = body.hostDeviceRoomId === undefined
+    ? null
+    : normalizeRoomId(body.hostDeviceRoomId);
   const gameMode = body.gameMode;
   if (
-    !/^[A-Z0-9]{2}$/.test(code) ||
+    !/^[A-Z0-9]{4}$/.test(code) ||
+    (hostDeviceRoomId !== null && !/^[A-Z0-9]{2}$/.test(hostDeviceRoomId)) ||
     typeof gameMode !== 'string' ||
     !VALID_LOBBY_MODES.has(gameMode)
   ) {
@@ -454,10 +463,11 @@ app.post('/lobby/rooms/create', async (c) => {
     args: [now - LOBBY_TTL_SECONDS],
   });
   const result = await db.execute({
-    sql: `INSERT INTO lobby_rooms (room_id, game_mode, status, player_count, updated_at)
-      VALUES (?, ?, 'waiting', 1, ?)
+    sql: `INSERT INTO lobby_rooms
+      (room_id, game_mode, status, player_count, updated_at, host_device_room_id)
+      VALUES (?, ?, 'waiting', 1, ?, ?)
       ON CONFLICT(room_id) DO NOTHING`,
-    args: [code, gameMode, now],
+    args: [code, gameMode, now, hostDeviceRoomId],
   });
   if (result.rowsAffected === 0) {
     return c.json({ error: 'Room code already in use' }, 409);
@@ -469,11 +479,24 @@ app.post('/lobby/rooms/create', async (c) => {
 app.post('/lobby/rooms/:code/join', async (c) => {
   await ensureTable();
   const code = normalizeRoomId(c.req.param('code'));
-  if (!/^[A-Z0-9]{2}$/.test(code)) {
+  if (!/^[A-Z0-9]{4}$/.test(code)) {
     return c.json({ error: 'Invalid room code' }, 400);
   }
 
   const now = Math.floor(Date.now() / 1000);
+  const room = await db.execute({
+    sql: `SELECT room_id, game_mode, status, player_count, host_device_room_id
+      FROM lobby_rooms
+      WHERE room_id = ? AND updated_at >= ?`,
+    args: [code, now - LOBBY_TTL_SECONDS],
+  });
+  if (room.rows.length === 0) {
+    return c.json({ error: 'Lobby room not found or expired' }, 404);
+  }
+  if (typeof room.rows[0].host_device_room_id !== 'string') {
+    return c.json({ error: 'Lobby host is not connected to a device room' }, 409);
+  }
+
   const result = await db.execute({
     sql: `UPDATE lobby_rooms
       SET player_count = player_count + 1, updated_at = ?
@@ -483,11 +506,14 @@ app.post('/lobby/rooms/:code/join', async (c) => {
   if (result.rowsAffected === 0) {
     return c.json({ error: 'Lobby room not found or expired' }, 404);
   }
-  const room = await db.execute({
-    sql: 'SELECT room_id, game_mode, status, player_count FROM lobby_rooms WHERE room_id = ?',
-    args: [code],
+  return c.json({
+    ok: true,
+    room_id: room.rows[0].room_id,
+    game_mode: room.rows[0].game_mode,
+    status: room.rows[0].status,
+    player_count: Number(room.rows[0].player_count) + 1,
+    host_device_room_id: room.rows[0].host_device_room_id,
   });
-  return c.json({ ok: true, ...room.rows[0] });
 });
 
 // 5. [로비] 활성 방 목록 조회
@@ -520,7 +546,7 @@ app.post('/lobby/rooms', async (c) => {
   const status = body.status === 'playing' ? 'playing' : 'waiting';
   const playerCount = Number.isInteger(body.playerCount) ? Math.max(0, body.playerCount!) : 1;
 
-  if (!code || code.length !== 2 || !VALID_LOBBY_MODES.has(gameMode)) {
+  if (!code || code.length !== 4 || !VALID_LOBBY_MODES.has(gameMode)) {
     return c.json({ error: 'Invalid lobby room payload' }, 400);
   }
 

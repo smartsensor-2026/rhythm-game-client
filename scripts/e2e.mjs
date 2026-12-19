@@ -323,7 +323,7 @@ async function main() {
       throw new Error('The lobby showed zero connected devices before receiving host state.');
     }
     const gameRoomBadge = await page.getByTestId('game-room-badge').innerText();
-    const gameRoomCode = gameRoomBadge.match(/방 ([A-Z0-9]{2})/)?.[1];
+    const gameRoomCode = gameRoomBadge.match(/방 ([A-Z0-9]{4})/)?.[1];
     if (!gameRoomCode) throw new Error(`Could not read game room code: ${gameRoomBadge}`);
 
     if (multiPeerScenario) {

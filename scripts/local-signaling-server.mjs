@@ -124,8 +124,17 @@ async function handle(req, res) {
     const roomId = typeof payload.roomId === 'string'
       ? payload.roomId.trim().toUpperCase()
       : '';
+    const hostDeviceRoomId = payload.hostDeviceRoomId === undefined
+      ? null
+      : typeof payload.hostDeviceRoomId === 'string'
+        ? payload.hostDeviceRoomId.trim().toUpperCase()
+        : '';
     const validModes = ['versus-player', 'versus-bot', 'versus-arduino'];
-    if (!/^[A-Z0-9]{2}$/.test(roomId) || !validModes.includes(payload.gameMode)) {
+    if (
+      !/^[A-Z0-9]{4}$/.test(roomId) ||
+      (hostDeviceRoomId !== null && !/^[A-Z0-9]{2}$/.test(hostDeviceRoomId)) ||
+      !validModes.includes(payload.gameMode)
+    ) {
       respond(res, 400, { error: 'Invalid lobby room payload' });
       return;
     }
@@ -138,11 +147,12 @@ async function handle(req, res) {
     const now = Date.now();
     lobbies.set(roomId, {
       gameMode: payload.gameMode,
+      hostDeviceRoomId,
       status: 'waiting',
       playerCount: 1,
       updatedAt: now,
     });
-    respond(res, 200, { ok: true, roomId });
+    respond(res, 200, { ok: true, roomId, hostDeviceRoomId });
     return;
   }
 
@@ -168,13 +178,17 @@ async function handle(req, res) {
     return;
   }
 
-  const joinLobbyMatch = url.pathname.match(/^\/api\/lobby\/rooms\/([A-Z0-9]{2})\/join$/i);
+  const joinLobbyMatch = url.pathname.match(/^\/api\/lobby\/rooms\/([A-Z0-9]{4})\/join$/i);
   if (joinLobbyMatch && req.method === 'POST') {
     removeExpiredLobbies();
     const roomId = joinLobbyMatch[1].toUpperCase();
     const lobby = lobbies.get(roomId);
     if (!lobby) {
       respond(res, 404, { error: 'Lobby room not found or expired' });
+      return;
+    }
+    if (!lobby.hostDeviceRoomId) {
+      respond(res, 409, { error: 'Lobby host is not connected to a device room' });
       return;
     }
     lobby.playerCount += 1;
@@ -185,6 +199,7 @@ async function handle(req, res) {
       game_mode: lobby.gameMode,
       status: lobby.status,
       player_count: lobby.playerCount,
+      host_device_room_id: lobby.hostDeviceRoomId,
     });
     return;
   }

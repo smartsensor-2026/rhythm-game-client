@@ -41,7 +41,7 @@ export function LobbyScreen({
     return (
       <section style={styles.card} data-testid="lobby-room-selection">
         <h2 style={styles.title}>로비</h2>
-        <p style={styles.label}>Arduino 컨트롤러가 연결됐어요. 방을 만들거나 방 코드로 들어오세요.</p>
+        <p style={styles.label}>Arduino 컨트롤러가 연결됐어요. 방을 만들거나 P1 브라우저의 4자리 게임 방 코드로 들어오세요.</p>
         <button
           onClick={onCreateRoom}
           disabled={roomActionBusy}
@@ -59,7 +59,7 @@ export function LobbyScreen({
           <input
             aria-label="게임 방 코드"
             data-testid="game-room-code-input"
-            maxLength={2}
+            maxLength={4}
             value={joinCode}
             onChange={(event) => setJoinCode(event.target.value.toUpperCase())}
             placeholder="방 코드"
@@ -67,7 +67,7 @@ export function LobbyScreen({
           />
           <button
             type="submit"
-            disabled={roomActionBusy || joinCode.trim().length !== 2}
+            disabled={roomActionBusy || joinCode.trim().length !== 4}
             style={styles.secondaryButton}
           >
             방 들어가기

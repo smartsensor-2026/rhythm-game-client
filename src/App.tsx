@@ -37,7 +37,7 @@ function isGameMode(value: unknown): value is GameMode {
 }
 
 function randomLobbyCode() {
-  const values = crypto.getRandomValues(new Uint8Array(2));
+  const values = crypto.getRandomValues(new Uint8Array(4));
   return Array.from(values, (value) => LOBBY_CODE_ALPHABET[value % LOBBY_CODE_ALPHABET.length]).join('');
 }
 
@@ -47,6 +47,7 @@ function getApiError(payload: Record<string, unknown>, fallback: string) {
 
 export default function App() {
   const [roomInput, setRoomInput] = useState('');
+  const [deviceRoomCode, setDeviceRoomCode] = useState<string | null>(null);
   const [gameMode, setGameMode] = useState<GameMode>('versus-player');
   const [gameRoomCode, setGameRoomCode] = useState<string | null>(null);
   const [isRoomHost, setIsRoomHost] = useState(false);
@@ -251,7 +252,7 @@ export default function App() {
   }, [gameMode, matchState, send, status]);
 
   useBotTurn({
-    enabled: status === 'connected',
+    enabled: status === 'connected' && isRoomHost,
     gameMode,
     matchState,
     sendCommand: sendGameCommand,
@@ -265,6 +266,7 @@ export default function App() {
     setLobbyState(null);
     setGameRoomCode(null);
     setIsRoomHost(false);
+    setDeviceRoomCode(roomCode.trim().toUpperCase());
     setRoomError(null);
     latestStateSequenceRef.current = -1;
     setMatchState(null);
@@ -282,7 +284,11 @@ export default function App() {
         const response = await fetch(new URL('/api/lobby/rooms/create', SIGNALING_API_ORIGIN), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ roomId, gameMode }),
+          body: JSON.stringify({
+            roomId,
+            gameMode,
+            hostDeviceRoomId: deviceRoomCode,
+          }),
         });
         const payload: unknown = await response.json();
         if (!isRecord(payload)) throw new Error('로비 서버 응답을 읽을 수 없습니다.');
@@ -299,12 +305,12 @@ export default function App() {
     } finally {
       setRoomActionBusy(false);
     }
-  }, [gameMode]);
+  }, [deviceRoomCode, gameMode]);
 
   const handleJoinRoom = useCallback(async (roomCode: string) => {
     const normalizedCode = roomCode.trim().toUpperCase();
-    if (!/^[A-Z0-9]{2}$/.test(normalizedCode)) {
-      setRoomError('방 코드는 영문 또는 숫자 2자리여야 합니다.');
+    if (!/^[A-Z0-9]{4}$/.test(normalizedCode)) {
+      setRoomError('게임 방 코드는 영문 또는 숫자 4자리여야 합니다.');
       return;
     }
     setRoomActionBusy(true);
@@ -320,6 +326,20 @@ export default function App() {
       if (!isGameMode(payload.game_mode)) {
         throw new Error('방의 게임 모드를 확인할 수 없습니다.');
       }
+      if (
+        typeof payload.host_device_room_id !== 'string' ||
+        !/^[A-Z0-9]{2}$/.test(payload.host_device_room_id)
+      ) {
+        throw new Error('방장의 Arduino 연결 정보를 확인할 수 없습니다.');
+      }
+      const sent = send(
+        JSON.stringify({
+          type: 'game_room_join',
+          host_device_room_id: payload.host_device_room_id,
+        }),
+        'reliable'
+      );
+      if (!sent) throw new Error('방장의 Arduino에 접속 정보를 전달하지 못했습니다.');
 
       setGameRoomCode(normalizedCode);
       setGameMode(payload.game_mode);
@@ -329,7 +349,7 @@ export default function App() {
     } finally {
       setRoomActionBusy(false);
     }
-  }, []);
+  }, [send]);
 
   useEffect(() => {
     if (status !== 'connected' || !gameRoomCode) return;
@@ -378,6 +398,7 @@ export default function App() {
   const handleDisconnect = useCallback(() => {
     setGameRoomCode(null);
     setIsRoomHost(false);
+    setDeviceRoomCode(null);
     setRoomError(null);
     disconnect();
   }, [disconnect]);
