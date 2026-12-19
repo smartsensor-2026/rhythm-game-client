@@ -9,6 +9,8 @@ export interface PlayerGameState {
   power: number;
   move_remaining: number;
   jump_available: boolean;
+  airborne: boolean;
+  jump_progress: number;
 }
 
 export interface MatchState {
@@ -96,7 +98,12 @@ function isPlayerState(value: unknown): value is PlayerGameState {
     isIntegerInRange(value.angle, -45, 90) &&
     isIntegerInRange(value.power, 0, 100) &&
     isIntegerInRange(value.move_remaining, 0, 80) &&
-    typeof value.jump_available === 'boolean'
+    typeof value.jump_available === 'boolean' &&
+    typeof value.airborne === 'boolean' &&
+    typeof value.jump_progress === 'number' &&
+    Number.isFinite(value.jump_progress) &&
+    value.jump_progress >= 0 &&
+    value.jump_progress <= 1
   );
 }
 

@@ -518,6 +518,10 @@ async function main() {
     const mockLines = createInterface({ input: mockDevice.stdout });
     let p1Move = null;
     let p1Jump = null;
+    let resolveP1AirMove;
+    const p1AirMove = new Promise((resolve) => {
+      resolveP1AirMove = resolve;
+    });
     const mockOutputTask = (async () => {
       for await (const line of mockLines) {
         const packet = JSON.parse(line);
@@ -527,6 +531,12 @@ async function main() {
         if (packet.type === 'game_state' && packet.event?.actor === 'P1') {
           if (packet.event.type === 'moved') p1Move = packet;
           if (packet.event.type === 'jumped') p1Jump = packet;
+          if (
+            packet.event.type === 'moved' &&
+            packet.state.players.P1.airborne
+          ) {
+            resolveP1AirMove(packet);
+          }
         }
         if (
           packet.type === 'game_state' &&
@@ -614,22 +624,57 @@ async function main() {
 
       sendSensorInput(mockDevice, { sensor: 'jump' });
       await page.getByTestId('last-shot').filter({ hasText: 'P1 행동: jumped' }).waitFor();
-      await movementStatus
-        .filter({
-          hasText: `이동 ${72 - (p1Jump?.event.distance ?? 0)}px · 점프 사용 완료`,
-        })
-        .waitFor();
+      await page.waitForFunction(() => {
+        const canvas = document.querySelector('[data-testid="game-canvas"]');
+        if (!(canvas instanceof HTMLCanvasElement)) return false;
+        const pixel = canvas.getContext('2d')?.getImageData(88, 310, 1, 1).data;
+        return pixel?.[0] === 56 && pixel[1] === 189 && pixel[2] === 248;
+      }, null, { timeout: 1_000 });
       if (
         !p1Jump ||
-        p1Jump.event.distance <= 0 ||
-        p1Jump.state.players.P1.x !== 88 + p1Jump.event.distance ||
-        p1Jump.state.players.P1.move_remaining !== 72 - p1Jump.event.distance ||
+        p1Jump.event.distance !== 0 ||
+        p1Jump.state.players.P1.x !== 88 ||
+        p1Jump.state.players.P1.move_remaining !== 72 ||
+        !p1Jump.state.players.P1.airborne ||
         p1Jump.state.players.P1.jump_available
       ) {
         throw new Error(
           `Unexpected jump state: ${JSON.stringify(p1Jump)}.`
         );
       }
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 150));
+      sendSensorInput(mockDevice, {
+        sensor: 'analog',
+        x: 900,
+        y: 512,
+        power: 1023,
+      });
+      const airborneMove = await withTimeout(
+        p1AirMove,
+        2_000,
+        'P1 did not move while airborne.'
+      );
+      if (
+        airborneMove.event.distance <= 0 ||
+        airborneMove.state.players.P1.x <= 88 ||
+        !airborneMove.state.players.P1.airborne ||
+        airborneMove.state.players.P1.move_remaining >= 72
+      ) {
+        throw new Error(
+          `Unexpected airborne movement: ${JSON.stringify(airborneMove)}.`
+        );
+      }
+      await page.waitForFunction(({ x, y }) => {
+        const canvas = document.querySelector('[data-testid="game-canvas"]');
+        if (!(canvas instanceof HTMLCanvasElement)) return false;
+        const pixel = canvas.getContext('2d')
+          ?.getImageData(Math.round(x - 5), Math.round(y + 5), 1, 1).data;
+        return pixel?.[0] === 56 && pixel[1] === 189 && pixel[2] === 248;
+      }, {
+        x: airborneMove.state.players.P1.x,
+        y:
+          airborneMove.state.terrain[airborneMove.state.players.P1.x] - 16,
+      }, { timeout: 1_500 });
 
       mockDevice.stdin.end();
       await mockOutputTask;
