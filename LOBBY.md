@@ -42,7 +42,7 @@
 - `game_room_join`: P2 브라우저가 P2 Arduino에 P1 기기 연결 코드를 전달
 - `game_room_status`: P2 Arduino 상류 연결의 연결 중/연결됨/실패 상태
 - `lobby_state`: 호스트가 브로드캐스트하는 대기/진행 상태 및 연결된 기기 목록
-- `sensor_input`: 게스트 아두이노가 호스트로 전달하는 `analog` / `jump` / `fire` 이벤트
+- `sensor_input`: 게스트 아두이노가 호스트로 전달하는 `analog` / `power` / `jump` / `fire` 이벤트
 
 ## 번들 적용 방법
 
