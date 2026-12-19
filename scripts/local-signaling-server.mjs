@@ -124,7 +124,8 @@ async function handle(req, res) {
     const roomId = typeof payload.roomId === 'string'
       ? payload.roomId.trim().toUpperCase()
       : '';
-    const hostDeviceRoomId = payload.hostDeviceRoomId === undefined
+    const hostDeviceRoomId = payload.hostDeviceRoomId === undefined ||
+      payload.hostDeviceRoomId === null
       ? null
       : typeof payload.hostDeviceRoomId === 'string'
         ? payload.hostDeviceRoomId.trim().toUpperCase()

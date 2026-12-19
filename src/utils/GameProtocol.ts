@@ -59,6 +59,12 @@ export interface GameErrorMessage {
   error: string;
 }
 
+export interface GameRoomStatusMessage {
+  type: 'game_room_status';
+  status: 'connecting' | 'connected' | 'error';
+  error?: string;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -247,6 +253,30 @@ export function parseGameStateMessage(raw: string): GameStateMessage | null {
     sequence: parsed.sequence,
     state: parsed.state,
     event: parsed.event,
+  };
+}
+
+export function parseGameRoomStatusMessage(raw: string): GameRoomStatusMessage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (
+    !isRecord(parsed) ||
+    parsed.type !== 'game_room_status' ||
+    (parsed.status !== 'connecting' &&
+      parsed.status !== 'connected' &&
+      parsed.status !== 'error') ||
+    (parsed.error !== undefined && typeof parsed.error !== 'string')
+  ) {
+    return null;
+  }
+  return {
+    type: 'game_room_status',
+    status: parsed.status,
+    ...(typeof parsed.error === 'string' ? { error: parsed.error } : {}),
   };
 }
 

@@ -444,7 +444,8 @@ app.post('/lobby/rooms/create', async (c) => {
   if (!isRecord(body)) return c.json({ error: 'Expected a JSON object' }, 400);
 
   const code = normalizeRoomId(body.roomId);
-  const hostDeviceRoomId = body.hostDeviceRoomId === undefined
+  const hostDeviceRoomId = body.hostDeviceRoomId === undefined ||
+    body.hostDeviceRoomId === null
     ? null
     : normalizeRoomId(body.hostDeviceRoomId);
   const gameMode = body.gameMode;

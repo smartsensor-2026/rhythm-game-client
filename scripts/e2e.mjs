@@ -195,6 +195,15 @@ function sendSensorInput(mockDevice, input) {
   );
 }
 
+function sendBridgeMessage(bridge, data, channel = 'reliable', peerId) {
+  if (!bridge?.stdin || bridge.stdin.destroyed) {
+    throw new Error('Go bridge stdin closed before a relayed message was sent.');
+  }
+  const command = { cmd: 'send', channel, data };
+  if (peerId) command.peer_id = peerId;
+  bridge.stdin.write(`${JSON.stringify(command)}\n`);
+}
+
 async function sendAnalogSamples(
   mockDevice,
   { x = 512, y = 512, power = 1023 },
@@ -231,6 +240,7 @@ async function main() {
   let browser;
   let goBridge;
   let p2Bridge;
+  let p2LocalBridge;
   let secondPage;
 
   try {
@@ -284,11 +294,19 @@ async function main() {
     );
     const bridgeEvents = new JsonEventSource(goBridge.stdout, 'Go bridge');
     const connectedPeerIds = new Set();
+    const connectedPeerKinds = new Map();
     bridgeEvents.on('connected', (event) => {
-      if (event.peer_id) connectedPeerIds.add(event.peer_id);
+      if (event.peer_id) {
+        connectedPeerIds.add(event.peer_id);
+        connectedPeerKinds.set(
+          event.peer_id,
+          connectedPeerIds.size === 1 ? 'browser' : 'arduino'
+        );
+      }
     });
     bridgeEvents.on('disconnected', (event) => {
       connectedPeerIds.delete(event.peer_id);
+      connectedPeerKinds.delete(event.peer_id);
     });
     const readyEvent = await bridgeEvents.waitFor('ready');
 
@@ -327,25 +345,10 @@ async function main() {
     if (!gameRoomCode) throw new Error(`Could not read game room code: ${gameRoomBadge}`);
 
     if (multiPeerScenario) {
-      secondPage = await browser.newPage();
-      await secondPage.goto(`http://127.0.0.1:${clientPort}`);
-      await secondPage.getByLabel('Arduino 컨트롤러 2글자 연결 코드').fill(readyEvent.room);
-      await secondPage.getByRole('button', { name: 'P2P 연결' }).click();
-      await secondPage.getByText('CONNECTED', { exact: true }).waitFor({
-        timeout: 60_000,
-      });
-      await waitForPeerCount(connectedPeerIds, 2);
-      await secondPage.getByTestId('lobby-room-selection').waitFor();
-      await secondPage.getByTestId('game-room-code-input').fill(gameRoomCode);
-      await secondPage.getByRole('button', { name: '방 들어가기' }).click();
-      await secondPage.getByTestId('lobby-screen').waitFor();
-      await secondPage.getByTestId('game-room-badge').filter({ hasText: gameRoomCode }).waitFor();
-
-      p2Bridge = startProcess(
+      p2LocalBridge = startProcess(
         bridgeExecutable,
         [
           '--url', signalingUrl,
-          '--room', readyEvent.room,
           '--mdns', 'disabled',
           '--port-min', '0',
           '--port-max', '0',
@@ -354,9 +357,111 @@ async function main() {
         ],
         { cwd: bridgeRoot, stdio: ['pipe', 'pipe', 'pipe'] }
       );
-      const p2BridgeEvents = new JsonEventSource(p2Bridge.stdout, 'P2 Arduino bridge');
-      await p2BridgeEvents.waitFor('connected', 60_000);
-      await waitForPeerCount(connectedPeerIds, 3);
+      const p2LocalEvents = new JsonEventSource(p2LocalBridge.stdout, 'P2 local Arduino bridge');
+      const p2LocalPeerIds = new Set();
+      p2LocalEvents.on('connected', (event) => {
+        if (event.peer_id) p2LocalPeerIds.add(event.peer_id);
+      });
+      p2LocalEvents.on('disconnected', (event) => {
+        p2LocalPeerIds.delete(event.peer_id);
+      });
+      const p2LocalReady = await p2LocalEvents.waitFor('ready');
+      if (p2LocalReady.room === readyEvent.room) {
+        throw new Error('P1 and P2 local Arduino bridges unexpectedly share a device code.');
+      }
+
+      let upstreamEvents;
+      p2LocalEvents.on('message', (event) => {
+        let packet;
+        try {
+          packet = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+
+        if (packet.type === 'game_room_join') {
+          sendBridgeMessage(
+            p2LocalBridge,
+            JSON.stringify({ type: 'game_room_status', status: 'connecting' }),
+            'reliable',
+            event.peer_id
+          );
+          if (p2Bridge) return;
+
+          p2Bridge = startProcess(
+            bridgeExecutable,
+            [
+              '--url', signalingUrl,
+              '--room', packet.host_device_room_id,
+              '--mdns', 'disabled',
+              '--port-min', '0',
+              '--port-max', '0',
+              '--tcp-port', '0',
+              '--reconnect=false',
+            ],
+            { cwd: bridgeRoot, stdio: ['pipe', 'pipe', 'pipe'] }
+          );
+          upstreamEvents = new JsonEventSource(p2Bridge.stdout, 'P2 upstream Arduino bridge');
+          upstreamEvents.on('connected', (connectedEvent) => {
+            sendBridgeMessage(
+              p2Bridge,
+              JSON.stringify({
+                type: 'lobby_join',
+                kind: 'arduino',
+                preferred_role: 'P2',
+              }),
+              'reliable',
+              connectedEvent.peer_id
+            );
+            for (const localPeerId of p2LocalPeerIds) {
+              sendBridgeMessage(
+                p2LocalBridge,
+                JSON.stringify({ type: 'game_room_status', status: 'connected' }),
+                'reliable',
+                localPeerId
+              );
+            }
+          });
+          upstreamEvents.on('message', (upstreamMessage) => {
+            for (const localPeerId of p2LocalPeerIds) {
+              sendBridgeMessage(
+                p2LocalBridge,
+                upstreamMessage.data,
+                upstreamMessage.channel,
+                localPeerId
+              );
+            }
+          });
+          return;
+        }
+
+        if (
+          ['game_command', 'game_settings', 'lobby_settings', 'lobby_start'].includes(packet.type) &&
+          p2Bridge
+        ) {
+          sendBridgeMessage(p2Bridge, event.data, event.channel);
+        }
+      });
+
+      secondPage = await browser.newPage();
+      await secondPage.goto(`http://127.0.0.1:${clientPort}`);
+      await secondPage.getByLabel('Arduino 컨트롤러 2글자 연결 코드').fill(p2LocalReady.room);
+      await secondPage.getByRole('button', { name: 'P2P 연결' }).click();
+      await secondPage.getByText('CONNECTED', { exact: true }).waitFor({
+        timeout: 60_000,
+      });
+      await waitForPeerCount(p2LocalPeerIds, 1);
+      await waitForPeerCount(connectedPeerIds, 1);
+      await secondPage.getByTestId('lobby-room-selection').waitFor();
+      await secondPage.getByTestId('game-room-code-input').fill(gameRoomCode);
+      await secondPage.getByRole('button', { name: '방 들어가기' }).click();
+      await secondPage.getByTestId('lobby-screen').waitFor();
+      await secondPage.getByTestId('game-room-badge').filter({ hasText: gameRoomCode }).waitFor();
+      await secondPage.getByTestId('game-room-connection-status')
+        .filter({ hasText: 'P1 Arduino에 연결됐어요.' })
+        .waitFor({ timeout: 60_000 });
+      if (!upstreamEvents) throw new Error('P2 Arduino did not start its upstream bridge.');
+      await waitForPeerCount(connectedPeerIds, 2);
     }
 
     const mockDevice = startProcess(
@@ -430,6 +535,18 @@ async function main() {
         ) {
           botShotEvent = packet.event;
         }
+        let outboundData = line;
+        if (packet.type === 'lobby_state' && packet.phase === 'lobby') {
+          packet.peers = [...connectedPeerIds].map((peerId) => {
+            const kind = connectedPeerKinds.get(peerId) ?? 'browser';
+            return {
+              peer_id: peerId,
+              kind,
+              role: kind === 'arduino' ? 'P2' : 'spectator',
+            };
+          });
+          outboundData = JSON.stringify(packet);
+        }
         if (!goBridge.stdin || goBridge.stdin.destroyed) {
           throw new Error('Go bridge stdin closed before mock state was sent.');
         }
@@ -439,7 +556,7 @@ async function main() {
               cmd: 'send',
               peer_id: peerId,
               channel: 'reliable',
-              data: line,
+              data: outboundData,
             })}\n`
           );
         }
@@ -452,6 +569,11 @@ async function main() {
         }
       }
     })().catch(failMatch);
+
+    await page.getByTestId('peer-list').waitFor({ timeout: 10_000 });
+    if (await page.getByText('연결된 기기 (0)', { exact: true }).count()) {
+      throw new Error('The active lobby state showed zero connected devices.');
+    }
 
     if (botScenario) {
       await page.getByLabel('봇 대전').check();
@@ -540,7 +662,7 @@ async function main() {
         throw new Error(`Mock Arduino exited with code ${mockExitCode}.`);
       }
 
-      console.log('[e2e] PASS: two browsers and a P2 Arduino shared one WebRTC game room.');
+      console.log('[e2e] PASS: P2 browser used its local Arduino bridge to join the P1 game room.');
       return;
     }
 

@@ -7,6 +7,7 @@ import {
 } from './utils/PinParser.ts';
 import {
   parseGameErrorMessage,
+  parseGameRoomStatusMessage,
   parseGameStateMessage,
   parseLobbyStateMessage,
   type GameEvent,
@@ -50,6 +51,9 @@ export default function App() {
   const [deviceRoomCode, setDeviceRoomCode] = useState<string | null>(null);
   const [gameMode, setGameMode] = useState<GameMode>('versus-player');
   const [gameRoomCode, setGameRoomCode] = useState<string | null>(null);
+  const [gameRoomConnectionStatus, setGameRoomConnectionStatus] = useState<
+    'connecting' | 'connected' | 'error' | null
+  >(null);
   const [isRoomHost, setIsRoomHost] = useState(false);
   const [roomActionBusy, setRoomActionBusy] = useState(false);
   const [roomError, setRoomError] = useState<string | null>(null);
@@ -99,6 +103,13 @@ export default function App() {
 
   const handleIncoming = useCallback(
     (data: string, channel: 'fast' | 'reliable') => {
+      const gameRoomStatus = parseGameRoomStatusMessage(data);
+      if (gameRoomStatus) {
+        setGameRoomConnectionStatus(gameRoomStatus.status);
+        setRoomError(gameRoomStatus.error ?? null);
+        return;
+      }
+
       const lobbyMessage = parseLobbyStateMessage(data);
       if (lobbyMessage) {
         if (lobbyMessage.sequence !== undefined) {
@@ -265,6 +276,7 @@ export default function App() {
     audioCtxRef.current.resume();
     setLobbyState(null);
     setGameRoomCode(null);
+    setGameRoomConnectionStatus(null);
     setIsRoomHost(false);
     setDeviceRoomCode(roomCode.trim().toUpperCase());
     setRoomError(null);
@@ -276,6 +288,10 @@ export default function App() {
   }, [connect]);
 
   const handleCreateRoom = useCallback(async () => {
+    if (!deviceRoomCode || !/^[A-Z0-9]{2}$/.test(deviceRoomCode)) {
+      setRoomError('Arduino 연결 상태를 확인한 뒤 다시 시도해 주세요.');
+      return;
+    }
     setRoomActionBusy(true);
     setRoomError(null);
     try {
@@ -342,6 +358,7 @@ export default function App() {
       if (!sent) throw new Error('방장의 Arduino에 접속 정보를 전달하지 못했습니다.');
 
       setGameRoomCode(normalizedCode);
+      setGameRoomConnectionStatus('connecting');
       setGameMode(payload.game_mode);
       setIsRoomHost(false);
     } catch (error) {
@@ -397,6 +414,7 @@ export default function App() {
 
   const handleDisconnect = useCallback(() => {
     setGameRoomCode(null);
+    setGameRoomConnectionStatus(null);
     setIsRoomHost(false);
     setDeviceRoomCode(null);
     setRoomError(null);
@@ -419,6 +437,7 @@ export default function App() {
           lobbyState={lobbyState}
           gameMode={gameMode}
           gameRoomCode={gameRoomCode}
+          gameRoomConnectionStatus={gameRoomConnectionStatus}
           isRoomHost={isRoomHost}
           roomActionBusy={roomActionBusy}
           roomError={roomError}

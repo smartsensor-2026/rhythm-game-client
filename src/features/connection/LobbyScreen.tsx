@@ -5,6 +5,7 @@ interface LobbyScreenProps {
   lobbyState: LobbyState | null;
   gameMode: GameMode;
   gameRoomCode: string | null;
+  gameRoomConnectionStatus: 'connecting' | 'connected' | 'error' | null;
   isRoomHost: boolean;
   roomActionBusy: boolean;
   roomError: string | null;
@@ -25,6 +26,7 @@ export function LobbyScreen({
   lobbyState,
   gameMode,
   gameRoomCode,
+  gameRoomConnectionStatus,
   isRoomHost,
   roomActionBusy,
   roomError,
@@ -92,6 +94,15 @@ export function LobbyScreen({
       <p style={styles.label}>
         {lobbyPhase === 'playing' ? '게임 진행 중' : 'Arduino 컨트롤러 연결됨 · 같은 방 참가자를 기다리는 중'}
       </p>
+      {!isRoomHost && gameRoomConnectionStatus && (
+        <p style={styles.label} data-testid="game-room-connection-status">
+          {gameRoomConnectionStatus === 'connecting'
+            ? 'P1 Arduino에 연결 중...'
+            : gameRoomConnectionStatus === 'connected'
+              ? 'P1 Arduino에 연결됐어요.'
+              : 'P1 Arduino 연결에 실패했어요.'}
+        </p>
+      )}
       {roomError && <p style={styles.error}>{roomError}</p>}
 
       <fieldset style={styles.modeSelector}>
@@ -112,7 +123,7 @@ export function LobbyScreen({
       </fieldset>
 
       {lobbyState && lobbyState.peers.length > 0 ? (
-        <div style={styles.peerList}>
+        <div style={styles.peerList} data-testid="peer-list">
           <p style={styles.label}>연결된 기기 ({lobbyState.peers.length})</p>
           {lobbyState.peers.map((peer) => (
             <div key={peer.peer_id} style={styles.peerRow}>
