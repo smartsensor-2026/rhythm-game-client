@@ -104,7 +104,9 @@ export default function App() {
           if (lobbyMessage.sequence <= latestStateSequenceRef.current) return;
           latestStateSequenceRef.current = lobbyMessage.sequence;
         }
-        console.info(`[WebRTC] Received lobby_state phase=${lobbyMessage.phase}`);
+        console.info(
+          `[WebRTC] Received lobby_state phase=${lobbyMessage.phase} sequence=${lobbyMessage.sequence ?? 'unknown'}`
+        );
         setLobbyState({
           phase: lobbyMessage.phase,
           game_mode: lobbyMessage.game_mode,
@@ -129,6 +131,11 @@ export default function App() {
             game_mode: current?.game_mode ?? gameMode,
             peers: current?.peers ?? [],
           }));
+        }
+        if (gameMessage.event === null) {
+          console.info(
+            `[WebRTC] Received game_state phase=${gameMessage.phase ?? 'unknown'} sequence=${gameMessage.sequence ?? 'unknown'}`
+          );
         }
         setMatchState(gameMessage.state);
         setLastGameEvent(gameMessage.event);
