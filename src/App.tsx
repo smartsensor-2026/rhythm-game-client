@@ -21,9 +21,37 @@ import type { GameCommand, GameMode, LobbyState } from './features/game/types';
 import { MonitoringScreen } from './features/monitoring/MonitoringScreen';
 import type { PacketLog } from './features/monitoring/types';
 
+const LOBBY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const GAME_MODES = ['versus-player', 'versus-bot', 'versus-arduino'] as const;
+const SIGNALING_API_ORIGIN = new URL(
+  import.meta.env.VITE_SIGNALING_URL || '/api/signal',
+  window.location.origin
+).origin;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isGameMode(value: unknown): value is GameMode {
+  return GAME_MODES.some((mode) => mode === value);
+}
+
+function randomLobbyCode() {
+  const values = crypto.getRandomValues(new Uint8Array(2));
+  return Array.from(values, (value) => LOBBY_CODE_ALPHABET[value % LOBBY_CODE_ALPHABET.length]).join('');
+}
+
+function getApiError(payload: Record<string, unknown>, fallback: string) {
+  return typeof payload.error === 'string' ? payload.error : fallback;
+}
+
 export default function App() {
   const [roomInput, setRoomInput] = useState('');
   const [gameMode, setGameMode] = useState<GameMode>('versus-player');
+  const [gameRoomCode, setGameRoomCode] = useState<string | null>(null);
+  const [isRoomHost, setIsRoomHost] = useState(false);
+  const [roomActionBusy, setRoomActionBusy] = useState(false);
+  const [roomError, setRoomError] = useState<string | null>(null);
   const [combo, setCombo] = useState(0);
   const [currentPins, setCurrentPins] = useState<PinStateMap>({});
   const [lobbyState, setLobbyState] = useState<LobbyState | null>(null);
@@ -38,6 +66,7 @@ export default function App() {
   const lastTriggerTsRef = useRef<number | null>(null);
   const logIdRef = useRef(0);
   const configuredGameModeRef = useRef<GameMode | null>(null);
+  const lobbyJoinSentRef = useRef(false);
 
   const playHitSound = useCallback(() => {
     if (!audioCtxRef.current) {
@@ -133,6 +162,38 @@ export default function App() {
     onMessage: handleIncoming,
   });
 
+  useEffect(() => {
+    if (status !== 'connected') {
+      lobbyJoinSentRef.current = false;
+      return;
+    }
+    if (lobbyJoinSentRef.current) return;
+
+    let retryTimer: number | undefined;
+    const sendLobbyJoin = () => {
+      const sent = send(
+        JSON.stringify({
+          type: 'lobby_join',
+          kind: 'browser',
+          preferred_role: 'spectator',
+        }),
+        'reliable'
+      );
+      if (sent) {
+        lobbyJoinSentRef.current = true;
+        if (retryTimer !== undefined) window.clearInterval(retryTimer);
+      }
+    };
+
+    sendLobbyJoin();
+    if (!lobbyJoinSentRef.current) {
+      retryTimer = window.setInterval(sendLobbyJoin, 100);
+    }
+    return () => {
+      if (retryTimer !== undefined) window.clearInterval(retryTimer);
+    };
+  }, [send, status]);
+
   const sendGameCommand = useCallback(
     (command: GameCommand) => {
       if (!send(JSON.stringify({ type: 'game_command', ...command }), 'reliable')) {
@@ -175,41 +236,148 @@ export default function App() {
     }
     audioCtxRef.current.resume();
     setLobbyState(null);
+    setGameRoomCode(null);
+    setIsRoomHost(false);
+    setRoomError(null);
     setMatchState(null);
     setLastGameEvent(null);
     setGameError(null);
     connect(roomCode);
   }, [connect]);
 
+  const handleCreateRoom = useCallback(async () => {
+    setRoomActionBusy(true);
+    setRoomError(null);
+    try {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const roomId = randomLobbyCode();
+        const response = await fetch(new URL('/api/lobby/rooms/create', SIGNALING_API_ORIGIN), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomId, gameMode }),
+        });
+        const payload: unknown = await response.json();
+        if (!isRecord(payload)) throw new Error('로비 서버 응답을 읽을 수 없습니다.');
+        if (response.status === 409) continue;
+        if (!response.ok) throw new Error(getApiError(payload, '방을 만들지 못했습니다.'));
+
+        setGameRoomCode(roomId);
+        setIsRoomHost(true);
+        return;
+      }
+      throw new Error('사용 가능한 방 코드를 만들지 못했습니다. 다시 시도해 주세요.');
+    } catch (error) {
+      setRoomError(error instanceof Error ? error.message : '방을 만들지 못했습니다.');
+    } finally {
+      setRoomActionBusy(false);
+    }
+  }, [gameMode]);
+
+  const handleJoinRoom = useCallback(async (roomCode: string) => {
+    const normalizedCode = roomCode.trim().toUpperCase();
+    if (!/^[A-Z0-9]{2}$/.test(normalizedCode)) {
+      setRoomError('방 코드는 영문 또는 숫자 2자리여야 합니다.');
+      return;
+    }
+    setRoomActionBusy(true);
+    setRoomError(null);
+    try {
+      const response = await fetch(
+        new URL(`/api/lobby/rooms/${normalizedCode}/join`, SIGNALING_API_ORIGIN),
+        { method: 'POST' }
+      );
+      const payload: unknown = await response.json();
+      if (!isRecord(payload)) throw new Error('로비 서버 응답을 읽을 수 없습니다.');
+      if (!response.ok) throw new Error(getApiError(payload, '방에 들어가지 못했습니다.'));
+      if (!isGameMode(payload.game_mode)) {
+        throw new Error('방의 게임 모드를 확인할 수 없습니다.');
+      }
+
+      setGameRoomCode(normalizedCode);
+      setGameMode(payload.game_mode);
+      setIsRoomHost(false);
+    } catch (error) {
+      setRoomError(error instanceof Error ? error.message : '방에 들어가지 못했습니다.');
+    } finally {
+      setRoomActionBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (status !== 'connected' || !gameRoomCode) return;
+    let active = true;
+    const heartbeat = async () => {
+      try {
+        const response = await fetch(
+          new URL('/api/lobby/heartbeat', SIGNALING_API_ORIGIN),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ roomId: gameRoomCode }),
+          }
+        );
+        const payload: unknown = await response.json();
+        if (!response.ok) {
+          const message = isRecord(payload)
+            ? getApiError(payload, '게임 방 연결을 갱신하지 못했습니다.')
+            : '게임 방 연결을 갱신하지 못했습니다.';
+          throw new Error(message);
+        }
+      } catch (error) {
+        if (active) {
+          setRoomError(error instanceof Error ? error.message : '게임 방 연결을 갱신하지 못했습니다.');
+        }
+      }
+    };
+
+    void heartbeat();
+    const timer = window.setInterval(() => void heartbeat(), 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [gameRoomCode, status]);
+
   const handleLobbyModeChange = useCallback((nextMode: GameMode) => {
     setGameMode(nextMode);
     send(JSON.stringify({ type: 'lobby_settings', game_mode: nextMode }), 'reliable');
-    configuredGameModeRef.current = nextMode;
   }, [send]);
 
   const handleStartMatch = useCallback(() => {
     send(JSON.stringify({ type: 'lobby_start' }), 'reliable');
   }, [send]);
 
+  const handleDisconnect = useCallback(() => {
+    setGameRoomCode(null);
+    setIsRoomHost(false);
+    setRoomError(null);
+    disconnect();
+  }, [disconnect]);
+
   return (
     <AppShell status={status}>
       {status !== 'connected' ? (
         <ConnectionScreen
           roomInput={roomInput}
-          gameMode={gameMode}
           onRoomInputChange={setRoomInput}
-          onGameModeChange={setGameMode}
           onConnect={handleConnect}
           isConnecting={status === 'connecting'}
           error={error}
         />
-      ) : lobbyState && lobbyState.phase === 'lobby' ? (
+      ) : status === 'connected' &&
+        (lobbyState?.phase === 'lobby' || (!lobbyState && !matchState)) ? (
         <LobbyScreen
-          lobbyState={lobbyState}
+          lobbyState={lobbyState ?? { phase: 'lobby', game_mode: gameMode, peers: [] }}
           gameMode={gameMode}
+          gameRoomCode={gameRoomCode}
+          isRoomHost={isRoomHost}
+          roomActionBusy={roomActionBusy}
+          roomError={roomError}
           onGameModeChange={handleLobbyModeChange}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
           onStartMatch={handleStartMatch}
-          onDisconnect={disconnect}
+          onDisconnect={handleDisconnect}
         />
       ) : matchState ? (
         <GameScreen
@@ -217,7 +385,7 @@ export default function App() {
           matchState={matchState}
           lastGameEvent={lastGameEvent}
           gameError={gameError}
-          onDisconnect={disconnect}
+          onDisconnect={handleDisconnect}
         />
       ) : (
         <MonitoringScreen
@@ -231,7 +399,7 @@ export default function App() {
             lastTriggerTsRef.current = null;
           }}
           onTestCommand={() => send('PING', 'reliable')}
-          onDisconnect={disconnect}
+          onDisconnect={handleDisconnect}
         />
       )}
     </AppShell>

@@ -1,12 +1,9 @@
 import type { CSSProperties, FormEvent } from 'react';
 import type { BridgeError } from '../../hooks/useWebRTCBridge';
-import type { GameMode } from '../game/types';
 
 interface ConnectionScreenProps {
   roomInput: string;
-  gameMode: GameMode;
   onRoomInputChange: (value: string) => void;
-  onGameModeChange: (gameMode: GameMode) => void;
   onConnect: (roomCode: string) => void;
   isConnecting: boolean;
   error: BridgeError | null;
@@ -14,9 +11,7 @@ interface ConnectionScreenProps {
 
 export function ConnectionScreen({
   roomInput,
-  gameMode,
   onRoomInputChange,
-  onGameModeChange,
   onConnect,
   isConnecting,
   error,
@@ -29,41 +24,8 @@ export function ConnectionScreen({
   return (
     <form onSubmit={handleSubmit} style={styles.card}>
       <label htmlFor="room-code" style={styles.label}>
-        LED 매트릭스 2글자 방 코드
+        Arduino 컨트롤러 2글자 연결 코드
       </label>
-      <fieldset style={styles.modeSelector}>
-        <legend style={styles.label}>게임 모드</legend>
-        <label style={styles.modeOption}>
-          <input
-            type="radio"
-            name="game-mode"
-            value="versus-player"
-            checked={gameMode === 'versus-player'}
-            onChange={() => onGameModeChange('versus-player')}
-          />
-          핫시트 (2인 대전)
-        </label>
-        <label style={styles.modeOption}>
-          <input
-            type="radio"
-            name="game-mode"
-            value="versus-bot"
-            checked={gameMode === 'versus-bot'}
-            onChange={() => onGameModeChange('versus-bot')}
-          />
-          봇 대전
-        </label>
-        <label style={styles.modeOption}>
-          <input
-            type="radio"
-            name="game-mode"
-            value="versus-arduino"
-            checked={gameMode === 'versus-arduino'}
-            onChange={() => onGameModeChange('versus-arduino')}
-          />
-          멀티 아두이노
-        </label>
-      </fieldset>
       <div style={styles.row}>
         <input
           id="room-code"
@@ -103,16 +65,6 @@ const styles: Record<string, CSSProperties> = {
     gap: '12px',
   },
   label: { fontSize: '14px', color: '#94a3b8' },
-  modeSelector: {
-    display: 'flex',
-    gap: '14px',
-    border: '1px solid #334155',
-    borderRadius: '8px',
-    color: '#e2e8f0',
-    margin: 0,
-    padding: '10px',
-  },
-  modeOption: { display: 'flex', alignItems: 'center', gap: '6px' },
   row: { display: 'flex', gap: '10px' },
   input: {
     flex: 1,

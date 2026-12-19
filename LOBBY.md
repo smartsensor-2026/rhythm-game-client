@@ -1,21 +1,37 @@
 # 멀티 아두이노 & 브라우저 로비 가이드
 
-이 브랜치(`feature/multi-arduino-lobby`)는 기존 핫시트(`versus-player`)와 봇 대전(`versus-bot`)을 유지하면서, 아두이노 2대 연결(`versus-arduino`)과 브라우저 로비 기능을 단계별 커밋으로 추가합니다.
+`versus-player`와 `versus-bot`을 유지하면서, `versus-arduino`에서는 한 게임 방에 여러 브라우저와 Arduino를 연결합니다.
 
 ## 게임 모드
 
 - **`versus-player` (핫시트)**: 아두이노 1대를 2명이 번갈아 조작합니다.
 - **`versus-bot` (봇 대전)**: P1은 아두이노, P2는 브라우저 봇이 조작합니다.
-- **`versus-arduino` (멀티 아두이노)**: 호스트 아두이노가 `P1` 및 단일 권위 게임 엔진(`GameEngine`)을 담당하고, 게스트 아두이노(`python/remote_arduino.py`)가 `P2` 센서 입력을 WebRTC로 전달합니다.
+- **`versus-arduino` (멀티 아두이노)**: P1 Arduino가 단일 권위 게임 엔진(`GameEngine`)을 담당합니다. 같은 방 코드로 접속하는 P2 Arduino는 센서 입력을 전달하고, 두 브라우저는 같은 게임 상태를 표시합니다. 두 Arduino 모두 같은 `python/main.py`를 사용하며 `DEVICE_ROLE`과 P2의 `HOST_ROOM_CODE`로 역할을 설정합니다.
+
+## 브라우저 연결 순서
+
+1. 브라우저에서 먼저 P1 Arduino의 **컨트롤러 연결 코드**를 입력해 WebRTC에 연결합니다.
+2. 연결 후 방을 만들거나 다른 브라우저가 만든 **게임 로비 코드**를 입력합니다.
+3. 다른 브라우저도 같은 컨트롤러 연결 코드로 연결한 다음, 공유받은 게임 로비 코드로 참가합니다.
+4. 방장은 게임 모드를 고르고 게임을 시작합니다. P2 Arduino는 P1 Arduino에 직접 연결하므로 브라우저가 입력을 중계하지 않습니다.
+
+컨트롤러 연결 코드와 게임 로비 코드는 별개입니다. 로비 코드는 게임 참가자를 찾고 방을 유지하기 위한 코드이며, WebRTC 연결에는 컨트롤러 연결 코드가 사용됩니다.
 
 ## 새 시그널링/로비 API (`api/index.ts`)
 
+- `POST /api/signal/session`: 호스트가 2자리 방 코드를 등록
+- `POST /api/signal/join`: 게스트별 `peerId`를 지정해 연결 요청 등록
+- `GET /api/signal/joins?room=CODE`: 호스트가 아직 Offer를 받지 못한 게스트 목록을 반복 조회
+- `POST /api/signal/peer/offer`, `GET /api/signal/peer/offer?room=CODE&peerId=ID`: 게스트별 Offer 전달 및 조회
+- `POST /api/signal/peer/answer`, `GET /api/signal/peer/answer?room=CODE&peerId=ID`: 게스트별 Answer 전달 및 1회 조회
 - `GET /api/lobby/rooms`: 최근 90초 내 heartbeat가 있는 활성 방 목록 조회
+- `POST /api/lobby/rooms/create`: 게임 로비 생성 (`roomId`, `gameMode`)
+- `POST /api/lobby/rooms/:code/join`: 게임 로비 참가 및 참가자 수 갱신
 - `POST /api/lobby/rooms`: 방 메타데이터 등록/갱신 (`roomId`, `gameMode`, `status`, `playerCount`)
 - `POST /api/lobby/heartbeat`: 방 유지 시간 갱신
 - `DELETE /api/lobby/rooms/:code`: 방 목록에서 제거
 
-기존 `/api/signal/offer`, `/api/signal/answer` 엔드포인트는 하위 호환을 위해 그대로 유지됩니다.
+기존 `/api/signal/offer`, `/api/signal/answer` 엔드포인트와 스키마는 하위 호환을 위해 그대로 유지됩니다. 새 세션 시그널링은 게스트마다 별도 `peerId`를 사용하므로 두 개 이상의 브라우저가 같은 방에 동시에 접속할 수 있습니다.
 
 ## 새 WebRTC 메시지 (`reliable` 채널)
 

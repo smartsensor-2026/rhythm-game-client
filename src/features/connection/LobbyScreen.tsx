@@ -1,10 +1,16 @@
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import type { GameMode, LobbyState } from '../game/types';
 
 interface LobbyScreenProps {
   lobbyState: LobbyState;
   gameMode: GameMode;
+  gameRoomCode: string | null;
+  isRoomHost: boolean;
+  roomActionBusy: boolean;
+  roomError: string | null;
   onGameModeChange: (gameMode: GameMode) => void;
+  onCreateRoom: () => void;
+  onJoinRoom: (roomCode: string) => void;
   onStartMatch: () => void;
   onDisconnect: () => void;
 }
@@ -18,18 +24,74 @@ const MODE_LABELS: Record<GameMode, string> = {
 export function LobbyScreen({
   lobbyState,
   gameMode,
+  gameRoomCode,
+  isRoomHost,
+  roomActionBusy,
+  roomError,
   onGameModeChange,
+  onCreateRoom,
+  onJoinRoom,
   onStartMatch,
   onDisconnect,
 }: LobbyScreenProps) {
+  const [joinCode, setJoinCode] = useState('');
+
+  if (!gameRoomCode) {
+    return (
+      <section style={styles.card} data-testid="lobby-room-selection">
+        <h2 style={styles.title}>로비</h2>
+        <p style={styles.label}>Arduino 컨트롤러가 연결됐어요. 방을 만들거나 방 코드로 들어오세요.</p>
+        <button
+          onClick={onCreateRoom}
+          disabled={roomActionBusy}
+          style={styles.primaryButton}
+        >
+          {roomActionBusy ? '처리 중...' : '방 만들기'}
+        </button>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            onJoinRoom(joinCode.trim().toUpperCase());
+          }}
+          style={styles.joinForm}
+        >
+          <input
+            aria-label="게임 방 코드"
+            data-testid="game-room-code-input"
+            maxLength={2}
+            value={joinCode}
+            onChange={(event) => setJoinCode(event.target.value.toUpperCase())}
+            placeholder="방 코드"
+            style={styles.roomInput}
+          />
+          <button
+            type="submit"
+            disabled={roomActionBusy || joinCode.trim().length !== 2}
+            style={styles.secondaryButton}
+          >
+            방 들어가기
+          </button>
+        </form>
+        {roomError && <p style={styles.error}>{roomError}</p>}
+        <button onClick={onDisconnect} style={styles.dangerButton}>
+          컨트롤러 연결 해제
+        </button>
+      </section>
+    );
+  }
+
   return (
     <section style={styles.card} data-testid="lobby-screen">
       <div style={styles.header}>
         <h2 style={styles.title}>게임 로비</h2>
-        <span style={styles.badge}>
-          {lobbyState.phase === 'playing' ? '진행 중' : '대기 중'}
+        <span style={styles.badge} data-testid="game-room-badge">
+          방 {gameRoomCode} · {isRoomHost ? '방장' : '참가자'}
         </span>
       </div>
+      <p style={styles.label}>
+        {lobbyState.phase === 'playing' ? '게임 진행 중' : 'Arduino 컨트롤러 연결됨 · 같은 방 참가자를 기다리는 중'}
+      </p>
+      {roomError && <p style={styles.error}>{roomError}</p>}
 
       <fieldset style={styles.modeSelector}>
         <legend style={styles.label}>게임 모드</legend>
@@ -40,6 +102,7 @@ export function LobbyScreen({
               name="lobby-game-mode"
               value={mode}
               checked={gameMode === mode}
+              disabled={!isRoomHost}
               onChange={() => onGameModeChange(mode)}
             />
             {MODE_LABELS[mode]}
@@ -60,9 +123,11 @@ export function LobbyScreen({
       </div>
 
       <div style={styles.actions}>
-        <button onClick={onStartMatch} style={styles.primaryButton}>
-          {lobbyState.phase === 'playing' ? '새 매치 시작' : '게임 시작'}
-        </button>
+        {isRoomHost && (
+          <button onClick={onStartMatch} style={styles.primaryButton}>
+            {lobbyState.phase === 'playing' ? '새 매치 시작' : '게임 시작'}
+          </button>
+        )}
         <button onClick={onDisconnect} style={styles.dangerButton}>
           연결 해제
         </button>
@@ -107,6 +172,19 @@ const styles: Record<string, CSSProperties> = {
     padding: '10px',
   },
   modeOption: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '14px' },
+  joinForm: { display: 'flex', gap: '8px' },
+  roomInput: {
+    flex: 1,
+    minWidth: 0,
+    padding: '10px',
+    borderRadius: '8px',
+    border: '1px solid #334155',
+    backgroundColor: '#0f172a',
+    color: '#fff',
+    textAlign: 'center',
+    letterSpacing: '0.2em',
+    textTransform: 'uppercase',
+  },
   peerList: { display: 'flex', flexDirection: 'column', gap: '8px' },
   peerRow: {
     display: 'flex',
@@ -134,6 +212,17 @@ const styles: Record<string, CSSProperties> = {
     color: '#0f172a',
     cursor: 'pointer',
   },
+  secondaryButton: {
+    padding: '10px 16px',
+    fontSize: '14px',
+    fontWeight: 700,
+    borderRadius: '8px',
+    border: '1px solid #38bdf8',
+    backgroundColor: 'transparent',
+    color: '#7dd3fc',
+    cursor: 'pointer',
+  },
+  error: { margin: 0, color: '#f87171', fontSize: '13px' },
   dangerButton: {
     padding: '10px 14px',
     fontSize: '13px',
