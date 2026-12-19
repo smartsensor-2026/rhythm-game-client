@@ -266,6 +266,7 @@ export default function App() {
     enabled: status === 'connected' && isRoomHost,
     gameMode,
     matchState,
+    lastGameEvent,
     sendCommand: sendGameCommand,
   });
 
@@ -454,6 +455,7 @@ export default function App() {
           lastGameEvent={lastGameEvent}
           gameError={gameError}
           onDisconnect={handleDisconnect}
+          sendCommand={sendGameCommand}
         />
       ) : (
         <MonitoringScreen
