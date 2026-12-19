@@ -127,8 +127,8 @@ export function GameScreen({
         <p style={styles.controlHint}>키보드: A/D 이동 · W/S 각도 · Q/E 세기 · J 점프 · Space 발사 · R 다시 하기</p>
         <p style={styles.controlHint}>
           {gameMode === 'versus-bot'
-            ? 'P2는 봇이 조작합니다 · 조이스틱 X: 이동 · 조이스틱 Y: 조준 · A2: 세기 · D3: 점프 · 충격 센서: 발사'
-            : '조이스틱 X: 이동 · 조이스틱 Y: 조준 · A2: 세기 · D3: 점프 · 충격 센서: 발사'}
+            ? 'P2는 봇이 조작합니다 · 조이스틱 X: 이동 · 조이스틱 Y: 조준 · 엔코더 회전: 세기 · D3: 점프 · 엔코더 누름: 발사'
+            : '조이스틱 X: 이동 · 조이스틱 Y: 조준 · 엔코더 회전: 세기 · D3: 점프 · 엔코더 누름: 발사'}
         </p>
       </section>
       <div style={styles.controls}>
