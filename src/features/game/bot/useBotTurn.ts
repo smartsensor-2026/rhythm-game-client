@@ -32,6 +32,7 @@ export function useBotTurn({
     if (handledTurn.current === matchState.turn) return;
     handledTurn.current = matchState.turn;
 
+    console.info(`[Bot] Auto-playing P2 turn ${matchState.turn}.`);
     for (const command of chooseBotTurnCommands(matchState)) {
       if (!sendCommand(command)) break;
     }
