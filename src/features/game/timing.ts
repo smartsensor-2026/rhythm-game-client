@@ -8,3 +8,9 @@ export function shotDurationMs(event: GameEvent | null): number {
   if (event?.type !== 'shot_resolved') return 0;
   return (event.trace.length - 1) * FRAME_MS + EXPLOSION_MS;
 }
+
+// 포탄이 날아가 땅이나 탱크에 닿는 순간까지의 시간 (이때 결과를 보여 준다)
+export function impactDelayMs(event: GameEvent | null): number {
+  if (event?.type !== 'shot_resolved') return 0;
+  return Math.max(0, event.trace.length - 1) * FRAME_MS;
+}

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { CSSProperties } from 'react';
-import type { GameEvent, MatchState, PlayerId } from '../../utils/GameProtocol';
-import { EXPLOSION_MS, FRAME_MS } from './timing';
+import type { GameEvent, ItemType, MatchState, PlayerId, SupplyCrate } from '../../utils/GameProtocol';
+import { EXPLOSION_MS, FRAME_MS, shotDurationMs } from './timing';
 
 interface GameCanvasProps {
   matchState: MatchState;
@@ -24,7 +24,109 @@ function groundBelow(column: number[], footY: number): number {
   return CANVAS.height;
 }
 
-function drawScene(context: CanvasRenderingContext2D, matchState: MatchState) {
+// ===== 보급 =====
+const PLANE_Y = 46;
+const PLANE_MS = 1800; // 비행기가 화면을 가로지르는 시간
+const PLANE_FROM = -70;
+const PLANE_TO = 710;
+const FALL_SPEED = 0.16; // 낙하산 상자가 내려오는 속도 (px/ms)
+const CRATE_SIZE = 14;
+const CRATE_COLORS: Record<ItemType, string> = {
+  shield: '#38bdf8',
+  heal: '#22c55e',
+  boost: '#f97316',
+};
+const CRATE_LETTERS: Record<ItemType, string> = { shield: 'S', heal: '+', boost: 'B' };
+
+interface SupplyAnimation {
+  crate: SupplyCrate;
+  start: number;
+  releaseAt: number;
+  landAt: number;
+}
+
+function planeXAt(elapsed: number): number {
+  return PLANE_FROM + ((PLANE_TO - PLANE_FROM) * elapsed) / PLANE_MS;
+}
+
+function createSupplyAnimation(crate: SupplyCrate, start: number): SupplyAnimation {
+  const releaseAt = start + ((crate.x - PLANE_FROM) / (PLANE_TO - PLANE_FROM)) * PLANE_MS;
+  const fallDistance = Math.max(0, crate.y - CRATE_SIZE - PLANE_Y);
+  return { crate, start, releaseAt, landAt: releaseAt + fallDistance / FALL_SPEED };
+}
+
+function drawCrate(context: CanvasRenderingContext2D, crate: SupplyCrate, bottomY: number) {
+  const left = crate.x - CRATE_SIZE / 2;
+  const top = bottomY - CRATE_SIZE;
+  context.fillStyle = '#78350f';
+  context.fillRect(left - 1, top - 1, CRATE_SIZE + 2, CRATE_SIZE + 2);
+  context.fillStyle = CRATE_COLORS[crate.item];
+  context.fillRect(left, top, CRATE_SIZE, CRATE_SIZE);
+  context.fillStyle = '#0f172a';
+  context.font = 'bold 11px sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillText(CRATE_LETTERS[crate.item], crate.x, top + CRATE_SIZE / 2 + 1);
+}
+
+function drawParachute(context: CanvasRenderingContext2D, x: number, crateTop: number) {
+  const canopyY = crateTop - 18;
+  context.beginPath();
+  context.arc(x, canopyY, 13, Math.PI, 0);
+  context.fillStyle = '#f8fafc';
+  context.fill();
+  context.strokeStyle = '#cbd5e1';
+  context.lineWidth = 1;
+  context.beginPath();
+  context.moveTo(x - 13, canopyY);
+  context.lineTo(x - CRATE_SIZE / 2, crateTop);
+  context.moveTo(x + 13, canopyY);
+  context.lineTo(x + CRATE_SIZE / 2, crateTop);
+  context.moveTo(x, canopyY);
+  context.lineTo(x, crateTop);
+  context.stroke();
+}
+
+function drawPlane(context: CanvasRenderingContext2D, x: number) {
+  const y = PLANE_Y;
+  context.fillStyle = '#e2e8f0';
+  context.beginPath(); // 몸통
+  context.ellipse(x, y, 30, 7, 0, 0, Math.PI * 2);
+  context.fill();
+  context.fillStyle = '#94a3b8';
+  context.beginPath(); // 날개
+  context.moveTo(x - 4, y);
+  context.lineTo(x - 16, y + 16);
+  context.lineTo(x + 6, y + 16);
+  context.lineTo(x + 10, y);
+  context.fill();
+  context.beginPath(); // 꼬리
+  context.moveTo(x - 24, y - 2);
+  context.lineTo(x - 32, y - 14);
+  context.lineTo(x - 22, y - 14);
+  context.lineTo(x - 16, y - 2);
+  context.fill();
+  context.fillStyle = '#38bdf8';
+  context.fillRect(x + 14, y - 4, 8, 4); // 조종석 창
+}
+
+function drawSupplyAnimation(context: CanvasRenderingContext2D, anim: SupplyAnimation, now: number) {
+  const elapsed = now - anim.start;
+  if (elapsed < 0) return;
+  if (elapsed <= PLANE_MS) drawPlane(context, planeXAt(elapsed));
+  if (now >= anim.releaseAt && now < anim.landAt) {
+    const bottom = PLANE_Y + CRATE_SIZE + (now - anim.releaseAt) * FALL_SPEED;
+    drawParachute(context, anim.crate.x, bottom - CRATE_SIZE);
+    drawCrate(context, anim.crate, bottom);
+  }
+}
+
+function drawScene(
+  context: CanvasRenderingContext2D,
+  matchState: MatchState,
+  hiddenCrateIds: Set<number> = new Set(),
+  now = 0
+) {
   context.clearRect(0, 0, CANVAS.width, CANVAS.height);
   context.fillStyle = '#0b1220';
   context.fillRect(0, 0, CANVAS.width, CANVAS.height);
@@ -39,6 +141,10 @@ function drawScene(context: CanvasRenderingContext2D, matchState: MatchState) {
   });
   context.fillStyle = 'rgba(37, 99, 235, 0.75)';
   context.fillRect(0, WATER_Y, CANVAS.width, CANVAS.height - WATER_Y);
+
+  (matchState.crates ?? []).forEach((crate) => {
+    if (!hiddenCrateIds.has(crate.id)) drawCrate(context, crate, crate.y);
+  });
 
   (['P1', 'P2'] as const).forEach((playerId) => {
     const player = matchState.players[playerId];
@@ -57,9 +163,28 @@ function drawScene(context: CanvasRenderingContext2D, matchState: MatchState) {
         player.facing * Math.cos((player.angle * Math.PI) / 180) * 22,
       centerY - Math.sin((player.angle * Math.PI) / 180) * 22
     );
-    context.strokeStyle = '#f8fafc';
-    context.lineWidth = 4;
+    context.strokeStyle = player.boost ? '#f97316' : '#f8fafc'; // 증강되면 포신이 주황색
+    context.lineWidth = player.boost ? 5 : 4;
     context.stroke();
+
+    if (player.shield) {
+      const pulse = 0.55 + 0.25 * Math.sin(now / 180);
+      context.beginPath();
+      context.arc(player.x, centerY, 21, 0, Math.PI * 2);
+      context.strokeStyle = `rgba(56, 189, 248, ${pulse})`;
+      context.lineWidth = 3;
+      context.stroke();
+      context.fillStyle = 'rgba(56, 189, 248, 0.12)';
+      context.fill();
+    }
+
+    // 탱크 위 체력 막대
+    const barWidth = 30;
+    const barY = player.y - 12;
+    context.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    context.fillRect(player.x - barWidth / 2 - 1, barY - 1, barWidth + 2, 6);
+    context.fillStyle = player.hp > 60 ? '#22c55e' : player.hp > 30 ? '#eab308' : '#ef4444';
+    context.fillRect(player.x - barWidth / 2, barY, (barWidth * player.hp) / 100, 4);
   });
 }
 
@@ -70,6 +195,8 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
   const shownRef = useRef(matchState); // 포탄이 날아가는 동안은 발사 전 화면 유지
   const seenShotRef = useRef<GameEvent | null>(null);
   const shotRef = useRef<{ trace: [number, number][]; impact: [number, number] | null; start: number } | null>(null);
+  const seenSupplyRef = useRef<GameEvent | null>(null);
+  const supplyAnimsRef = useRef<SupplyAnimation[]>([]);
   const jumpTrackRef = useRef<Record<PlayerId, { startedAt: number; progressAtUpdate: number; originSurfaceY: number } | null>>({
     P1: null,
     P2: null,
@@ -98,6 +225,18 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
     if (lastGameEvent?.type === 'shot_resolved' && seenShotRef.current !== lastGameEvent) {
       seenShotRef.current = lastGameEvent;
       shotRef.current = { trace: lastGameEvent.trace, impact: lastGameEvent.impact, start: now };
+    }
+    // 보급: 포탄이 터진 뒤 비행기가 지나가며 상자를 떨어뜨린다
+    if (
+      lastGameEvent?.type === 'shot_resolved' &&
+      lastGameEvent.supply_drop &&
+      seenSupplyRef.current !== lastGameEvent
+    ) {
+      seenSupplyRef.current = lastGameEvent;
+      supplyAnimsRef.current = [
+        ...supplyAnimsRef.current,
+        createSupplyAnimation(lastGameEvent.supply_drop, now + shotDurationMs(lastGameEvent)),
+      ];
     }
   }, [lastGameEvent, matchState]);
 
@@ -148,7 +287,13 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
           },
         };
       });
-      drawScene(context, scene);
+      supplyAnimsRef.current = supplyAnimsRef.current.filter(
+        (anim) => now < anim.landAt || now - anim.start < PLANE_MS
+      );
+      const hidden = new Set(
+        supplyAnimsRef.current.filter((anim) => now < anim.landAt).map((anim) => anim.crate.id)
+      );
+      drawScene(context, scene, hidden, now);
 
       if (shot && flying) {
         const index = Math.floor(frame);
@@ -176,6 +321,7 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
           context.fill();
         }
       }
+      supplyAnimsRef.current.forEach((anim) => drawSupplyAnimation(context, anim, now));
       frameId = requestAnimationFrame(draw);
     };
 

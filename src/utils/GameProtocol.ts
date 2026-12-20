@@ -1,5 +1,14 @@
 export type PlayerId = 'P1' | 'P2';
 
+export type ItemType = 'shield' | 'heal' | 'boost';
+
+export interface SupplyCrate {
+  id: number;
+  x: number;
+  y: number; // 상자가 놓인 땅 높이 (상자 바닥)
+  item: ItemType;
+}
+
 export interface PlayerGameState {
   x: number;
   y: number;
@@ -11,6 +20,9 @@ export interface PlayerGameState {
   jump_available: boolean;
   airborne: boolean;
   jump_progress: number;
+  items?: ItemType[]; // 먼저 먹은 순서 (앞쪽이 다음에 사용)
+  shield?: boolean;
+  boost?: boolean;
 }
 
 export interface MatchState {
@@ -22,6 +34,8 @@ export interface MatchState {
   seed: number;
   winner: PlayerId | null;
   draw: boolean;
+  crates?: SupplyCrate[];
+  next_supply_turn?: number | null;
 }
 
 export interface PlayerActionEvent {
@@ -32,6 +46,7 @@ export interface PlayerActionEvent {
   jump_available?: boolean;
   angle?: number;
   power?: number;
+  picked?: ItemType[];
 }
 
 export interface ShotResolvedEvent {
@@ -44,9 +59,22 @@ export interface ShotResolvedEvent {
   winner: PlayerId | null;
   draw: boolean;
   trace: [number, number][];
+  boosted?: boolean;
+  shielded?: PlayerId[];
+  supply_drop?: SupplyCrate | null;
 }
 
-export type GameEvent = PlayerActionEvent | ShotResolvedEvent;
+export interface ItemUsedEvent {
+  type: 'item_used';
+  actor: PlayerId;
+  item: ItemType;
+  hp: number;
+  shield: boolean;
+  boost: boolean;
+  items: ItemType[];
+}
+
+export type GameEvent = PlayerActionEvent | ShotResolvedEvent | ItemUsedEvent;
 
 export interface GameStateMessage {
   type: 'game_state';
@@ -88,9 +116,40 @@ function isIntegerInRange(value: unknown, min: number, max: number): value is nu
   );
 }
 
+export const ITEM_TYPES: readonly ItemType[] = ['shield', 'heal', 'boost'];
+export const MAX_ITEMS = 2;
+// 미사일 증강(+50%) 직격이면 60까지 나온다
+const MAX_SHOT_DAMAGE = 60;
+
+function isItemType(value: unknown): value is ItemType {
+  return value === 'shield' || value === 'heal' || value === 'boost';
+}
+
+function isItemList(value: unknown): value is ItemType[] {
+  return Array.isArray(value) && value.length <= MAX_ITEMS && value.every(isItemType);
+}
+
+function isSupplyCrate(value: unknown): value is SupplyCrate {
+  return (
+    isRecord(value) &&
+    isIntegerInRange(value.id, 0, Number.MAX_SAFE_INTEGER) &&
+    isIntegerInRange(value.x, 0, 639) &&
+    isIntegerInRange(value.y, 0, 480) &&
+    isItemType(value.item)
+  );
+}
+
+// 예전 보드 펌웨어는 아이템 값을 보내지 않으므로, 있을 때만 검사한다
+function optional(value: unknown, check: (value: unknown) => boolean): boolean {
+  return value === undefined || check(value);
+}
+
 function isPlayerState(value: unknown): value is PlayerGameState {
   if (!isRecord(value)) return false;
   return (
+    optional(value.items, isItemList) &&
+    optional(value.shield, (v) => typeof v === 'boolean') &&
+    optional(value.boost, (v) => typeof v === 'boolean') &&
     isIntegerInRange(value.x, 0, 639) &&
     isIntegerInRange(value.y, -80, 464) &&
     (value.facing === -1 || value.facing === 1) &&
@@ -125,7 +184,8 @@ function isPlayerActionEvent(value: unknown): value is PlayerActionEvent {
     case 'moved':
       return (
         isIntegerInRange(value.distance, 0, 8) &&
-        isIntegerInRange(value.move_remaining, 0, 120)
+        isIntegerInRange(value.move_remaining, 0, 120) &&
+        optional(value.picked, (v) => Array.isArray(v) && v.every(isItemType))
       );
     case 'jumped':
       return (
@@ -164,8 +224,11 @@ function isShotResolvedEvent(
       value.impact_type === 'terrain' ||
       value.impact_type === 'out_of_bounds') &&
     isRecord(damage) &&
-    isIntegerInRange(damage.P1, 0, 40) &&
-    isIntegerInRange(damage.P2, 0, 40) &&
+    isIntegerInRange(damage.P1, 0, MAX_SHOT_DAMAGE) &&
+    isIntegerInRange(damage.P2, 0, MAX_SHOT_DAMAGE) &&
+    optional(value.boosted, (v) => typeof v === 'boolean') &&
+    optional(value.shielded, (v) => Array.isArray(v) && v.every(isPlayerId)) &&
+    optional(value.supply_drop, (v) => v === null || isSupplyCrate(v)) &&
     isOptionalPlayerId(value.winner) &&
     typeof value.draw === 'boolean' &&
     Array.isArray(trace) &&
@@ -174,9 +237,23 @@ function isShotResolvedEvent(
   );
 }
 
+function isItemUsedEvent(value: unknown): value is ItemUsedEvent {
+  return (
+    isRecord(value) &&
+    value.type === 'item_used' &&
+    isPlayerId(value.actor) &&
+    isItemType(value.item) &&
+    isIntegerInRange(value.hp, 0, 100) &&
+    typeof value.shield === 'boolean' &&
+    typeof value.boost === 'boolean' &&
+    isItemList(value.items)
+  );
+}
+
 function isGameEvent(value: unknown): value is GameEvent {
   if (!isRecord(value)) return false;
   if (value.type === 'shot_resolved') return isShotResolvedEvent(value);
+  if (value.type === 'item_used') return isItemUsedEvent(value);
   return isPlayerActionEvent(value);
 }
 
@@ -202,7 +279,9 @@ function isMatchState(value: unknown): value is MatchState {
     !Number.isInteger(value.seed) ||
     typeof value.seed !== 'number' ||
     !isOptionalPlayerId(value.winner) ||
-    typeof value.draw !== 'boolean'
+    typeof value.draw !== 'boolean' ||
+    !optional(value.crates, (v) => Array.isArray(v) && v.every(isSupplyCrate)) ||
+    !optional(value.next_supply_turn, (v) => v === null || isIntegerInRange(v, 1, Number.MAX_SAFE_INTEGER))
   ) {
     return false;
   }
