@@ -1,7 +1,20 @@
 import { useEffect, useRef } from 'react';
 import type { CSSProperties } from 'react';
-import type { GameEvent, ItemType, MatchState, PlayerId, SupplyCrate } from '../../utils/GameProtocol';
-import { EXPLOSION_MS, FRAME_MS, shotDurationMs } from './timing';
+import type { GameEvent, ItemType, MatchState, PlayerId, ShotResolvedEvent, SupplyCrate } from '../../utils/GameProtocol';
+import { FRAME_MS, shotDurationMs } from './timing';
+import { ITEM_INFO } from './items';
+import {
+  EffectLayer,
+  drawBackground,
+  drawHpBar,
+  drawShell,
+  drawShield,
+  drawTank,
+  drawTerrain,
+  drawWater,
+  shotTexts,
+  terrainTilt,
+} from './canvasArt';
 
 interface GameCanvasProps {
   matchState: MatchState;
@@ -10,7 +23,6 @@ interface GameCanvasProps {
 
 const JUMP_DURATION_MS = 700;
 const SMOOTH_MS = 60;
-const WATER_Y = 452;
 const JUMP_HEIGHT = 40;
 
 function groundBelow(column: number[], footY: number): number {
@@ -124,23 +136,13 @@ function drawSupplyAnimation(context: CanvasRenderingContext2D, anim: SupplyAnim
 function drawScene(
   context: CanvasRenderingContext2D,
   matchState: MatchState,
+  tilts: Record<PlayerId, number>,
   hiddenCrateIds: Set<number> = new Set(),
   now = 0
 ) {
-  context.clearRect(0, 0, CANVAS.width, CANVAS.height);
-  context.fillStyle = '#0b1220';
-  context.fillRect(0, 0, CANVAS.width, CANVAS.height);
-
-  matchState.terrain.forEach((column, x) => {
-    for (let i = 0; i < column.length; i += 2) {
-      context.fillStyle = '#8b5a2b';
-      context.fillRect(x, column[i], 1, column[i + 1] - column[i]);
-      context.fillStyle = '#4ade80'; // 윗면 잔디
-      context.fillRect(x, column[i], 1, Math.min(4, column[i + 1] - column[i]));
-    }
-  });
-  context.fillStyle = 'rgba(37, 99, 235, 0.75)';
-  context.fillRect(0, WATER_Y, CANVAS.width, CANVAS.height - WATER_Y);
+  drawBackground(context, now);
+  drawTerrain(context, matchState.terrain);
+  drawWater(context);
 
   (matchState.crates ?? []).forEach((crate) => {
     if (!hiddenCrateIds.has(crate.id)) drawCrate(context, crate, crate.y);
@@ -148,43 +150,9 @@ function drawScene(
 
   (['P1', 'P2'] as const).forEach((playerId) => {
     const player = matchState.players[playerId];
-    const centerY = player.y + CANVAS.tankHeight / 2;
-    context.fillStyle = playerId === 'P1' ? '#38bdf8' : '#f87171';
-    context.fillRect(
-      player.x - CANVAS.tankWidth / 2,
-      player.y,
-      CANVAS.tankWidth,
-      CANVAS.tankHeight
-    );
-    context.beginPath();
-    context.moveTo(player.x, centerY);
-    context.lineTo(
-      player.x +
-        player.facing * Math.cos((player.angle * Math.PI) / 180) * 22,
-      centerY - Math.sin((player.angle * Math.PI) / 180) * 22
-    );
-    context.strokeStyle = player.boost ? '#f97316' : '#f8fafc'; // 증강되면 포신이 주황색
-    context.lineWidth = player.boost ? 5 : 4;
-    context.stroke();
-
-    if (player.shield) {
-      const pulse = 0.55 + 0.25 * Math.sin(now / 180);
-      context.beginPath();
-      context.arc(player.x, centerY, 21, 0, Math.PI * 2);
-      context.strokeStyle = `rgba(56, 189, 248, ${pulse})`;
-      context.lineWidth = 3;
-      context.stroke();
-      context.fillStyle = 'rgba(56, 189, 248, 0.12)';
-      context.fill();
-    }
-
-    // 탱크 위 체력 막대
-    const barWidth = 30;
-    const barY = player.y - 12;
-    context.fillStyle = 'rgba(15, 23, 42, 0.85)';
-    context.fillRect(player.x - barWidth / 2 - 1, barY - 1, barWidth + 2, 6);
-    context.fillStyle = player.hp > 60 ? '#22c55e' : player.hp > 30 ? '#eab308' : '#ef4444';
-    context.fillRect(player.x - barWidth / 2, barY, (barWidth * player.hp) / 100, 4);
+    drawTank(context, playerId, player, tilts[playerId]);
+    if (player.shield) drawShield(context, player, now);
+    drawHpBar(context, player);
   });
 }
 
@@ -194,7 +162,9 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
   const latestRef = useRef({ matchState, lastGameEvent });
   const shownRef = useRef(matchState); // 포탄이 날아가는 동안은 발사 전 화면 유지
   const seenShotRef = useRef<GameEvent | null>(null);
-  const shotRef = useRef<{ trace: [number, number][]; impact: [number, number] | null; start: number } | null>(null);
+  const shotRef = useRef<{ event: ShotResolvedEvent; start: number; exploded: boolean } | null>(null);
+  const effectsRef = useRef<EffectLayer | null>(null);
+  const seenTextEventRef = useRef<GameEvent | null>(null);
   const seenSupplyRef = useRef<GameEvent | null>(null);
   const supplyAnimsRef = useRef<SupplyAnimation[]>([]);
   const jumpTrackRef = useRef<Record<PlayerId, { startedAt: number; progressAtUpdate: number; originSurfaceY: number } | null>>({
@@ -203,8 +173,40 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
   });
 
   useEffect(() => {
+    const previousState = latestRef.current.matchState;
     latestRef.current = { matchState, lastGameEvent };
     const now = performance.now();
+    effectsRef.current ??= new EffectLayer();
+    // 아이템 사용·획득 글자는 바로 띄운다 (포탄 데미지는 터지는 순간에 띄움)
+    if (lastGameEvent && seenTextEventRef.current !== lastGameEvent) {
+      seenTextEventRef.current = lastGameEvent;
+      const effects = effectsRef.current;
+      if (lastGameEvent.type === 'item_used') {
+        const { actor, item } = lastGameEvent;
+        const healed = lastGameEvent.hp - previousState.players[actor].hp;
+        const label =
+          item === 'heal' ? `+${Math.max(0, healed)}` : item === 'shield' ? '방패!' : '증강!';
+        effects.addText({
+          text: label,
+          color: ITEM_INFO[item].color,
+          size: item === 'heal' ? 22 : 18,
+          start: now,
+          life: 1300,
+          at: actor,
+        });
+      } else if (lastGameEvent.type === 'moved' && lastGameEvent.picked?.length) {
+        lastGameEvent.picked.forEach((item, index) => {
+          effects.addText({
+            text: `${ITEM_INFO[item].name} 획득`,
+            color: ITEM_INFO[item].color,
+            size: 14,
+            start: now + index * 350,
+            life: 1200,
+            at: lastGameEvent.actor,
+          });
+        });
+      }
+    }
     (['P1', 'P2'] as const).forEach((id) => {
       const player = matchState.players[id];
       if (player.airborne) {
@@ -224,7 +226,7 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
     });
     if (lastGameEvent?.type === 'shot_resolved' && seenShotRef.current !== lastGameEvent) {
       seenShotRef.current = lastGameEvent;
-      shotRef.current = { trace: lastGameEvent.trace, impact: lastGameEvent.impact, start: now };
+      shotRef.current = { event: lastGameEvent, start: now, exploded: false };
     }
     // 보급: 포탄이 터진 뒤 비행기가 지나가며 상자를 떨어뜨린다
     if (
@@ -241,17 +243,31 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
   }, [lastGameEvent, matchState]);
 
   useEffect(() => {
-    const context = canvasRef.current?.getContext('2d');
-    if (!context) return;
+    const canvas = canvasRef.current;
+    const context = canvas?.getContext('2d');
+    if (!canvas || !context) return;
+    // 화면에서 크게 늘려 보여도 흐리지 않게 2배 해상도로 그린다
+    const pixelScale = 2;
+    canvas.width = CANVAS.width * pixelScale;
+    canvas.height = CANVAS.height * pixelScale;
     let frameId = 0;
     let lastTime = 0;
     const smoothX: Record<PlayerId, number> = { P1: NaN, P2: NaN };
     const smoothY: Record<PlayerId, number> = { P1: NaN, P2: NaN };
+    const smoothTilt: Record<PlayerId, number> = { P1: NaN, P2: NaN };
 
     const draw = (now: number) => {
       const shot = shotRef.current;
+      const effects = (effectsRef.current ??= new EffectLayer());
+      const trace = shot?.event.trace ?? [];
       const frame = shot ? Math.max(0, (now - shot.start) / FRAME_MS) : 0;
-      const flying = !!shot && frame < shot.trace.length - 1;
+      const flying = !!shot && frame < trace.length - 1;
+      if (shot && !flying && !shot.exploded) {
+        // 포탄이 닿은 순간: 폭발과 데미지 숫자
+        shot.exploded = true;
+        effects.explode(shot.event, now);
+        shotTexts(shot.event, now).forEach((text) => effects.addText(text));
+      }
       if (!flying) shownRef.current = latestRef.current.matchState;
       const blend = 1 - Math.exp(-(now - lastTime) / SMOOTH_MS);
       lastTime = now;
@@ -293,35 +309,35 @@ export function GameCanvas({ matchState, lastGameEvent }: GameCanvasProps) {
       const hidden = new Set(
         supplyAnimsRef.current.filter((anim) => now < anim.landAt).map((anim) => anim.crate.id)
       );
-      drawScene(context, scene, hidden, now);
+      (['P1', 'P2'] as const).forEach((id) => {
+        const tank = scene.players[id];
+        const target = tank.airborne
+          ? 0
+          : terrainTilt(scene.terrain, tank.x, tank.y + CANVAS.tankHeight);
+        const previousTilt = smoothTilt[id];
+        smoothTilt[id] = Number.isNaN(previousTilt) ? target : previousTilt + (target - previousTilt) * blend;
+      });
+
+      const [shakeX, shakeY] = effects.shakeOffset(now);
+      context.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
+      context.save();
+      if (shakeX || shakeY) {
+        context.fillStyle = '#060a1c';
+        context.fillRect(0, 0, CANVAS.width, CANVAS.height);
+        context.translate(shakeX, shakeY);
+      }
+      drawScene(context, scene, smoothTilt, hidden, now);
 
       if (shot && flying) {
-        const index = Math.floor(frame);
-        const [x0, y0] = shot.trace[index];
-        const [x1, y1] = shot.trace[index + 1];
-        const t = frame - index;
-        context.beginPath();
-        shot.trace.slice(Math.max(0, index - 8), index + 1).forEach(([x, y], i) => {
-          if (i === 0) context.moveTo(x, y);
-          else context.lineTo(x, y);
-        });
-        context.strokeStyle = 'rgba(250, 204, 21, 0.5)';
-        context.lineWidth = 3;
-        context.stroke();
-        context.beginPath();
-        context.arc(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 5, 0, Math.PI * 2);
-        context.fillStyle = '#fde047';
-        context.fill();
-      } else if (shot?.impact) {
-        const age = (frame - (shot.trace.length - 1)) * FRAME_MS / EXPLOSION_MS;
-        if (age < 1) {
-          context.beginPath();
-          context.arc(shot.impact[0], shot.impact[1], CANVAS.blastRadius * (0.3 + 0.7 * age), 0, Math.PI * 2);
-          context.fillStyle = `rgba(249, 115, 22, ${0.8 * (1 - age)})`;
-          context.fill();
-        }
+        drawShell(context, trace, frame);
       }
       supplyAnimsRef.current.forEach((anim) => drawSupplyAnimation(context, anim, now));
+      const shown = scene;
+      effects.draw(context, now, (id) => [
+        shown.players[id].x,
+        shown.players[id].y - 24,
+      ]);
+      context.restore();
       frameId = requestAnimationFrame(draw);
     };
 
@@ -348,7 +364,6 @@ const styles: Record<string, CSSProperties> = {
     height: 'auto',
     borderRadius: '8px',
     border: '1px solid #475569',
-    imageRendering: 'pixelated',
   },
 };
 
