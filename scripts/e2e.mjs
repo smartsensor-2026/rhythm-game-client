@@ -490,6 +490,7 @@ async function main() {
       failMatch = rejectMatch;
     });
     let botShotEvent = null;
+    let p1HpAfterBotShot = null;
 
     bridgeEvents.on('message', (event) => {
       if (event.channel !== 'reliable') return;
@@ -544,6 +545,7 @@ async function main() {
           packet.event.actor === 'P2'
         ) {
           botShotEvent = packet.event;
+          p1HpAfterBotShot = packet.state.players.P1.hp;
         }
         let outboundData = line;
         if (packet.type === 'lobby_state' && packet.phase === 'lobby') {
@@ -587,6 +589,8 @@ async function main() {
 
     if (botScenario) {
       await page.getByLabel('봇 대전').check();
+      // 첫 발에 정확히 맞히는지 확인하므로 실수가 없는 '어려움' 봇을 쓴다
+      await page.getByLabel('어려움').check();
     } else if (multiPeerScenario) {
       await page.getByLabel('멀티 아두이노 (2대)').check();
     }
@@ -722,7 +726,8 @@ async function main() {
       if (
         botShotEvent?.impact_type !== 'P1' ||
         botShotEvent.damage.P1 !== 40 ||
-        !/\b60\s+HP\b/.test(p1Health)
+        // 지도에 따라 P1이 첫 발에 자기 포탄 피해를 입을 수 있으므로 보드가 알려 준 체력과 비교
+        !new RegExp(`\\b${p1HpAfterBotShot}\\s+HP\\b`).test(p1Health)
       ) {
         throw new Error(
           `Bot did not land its expected opening hit: ${JSON.stringify(botShotEvent)}; P1="${p1Health}".`

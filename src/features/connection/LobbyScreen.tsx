@@ -1,9 +1,12 @@
 import { useState, type CSSProperties } from 'react';
-import type { GameMode, LobbyState } from '../game/types';
+import type { BotDifficulty, GameMode, LobbyState } from '../game/types';
+import { BOT_DIFFICULTY_LABELS } from '../game/bot/strategy';
 
 interface LobbyScreenProps {
   lobbyState: LobbyState | null;
   gameMode: GameMode;
+  botDifficulty: BotDifficulty;
+  onBotDifficultyChange: (difficulty: BotDifficulty) => void;
   gameRoomCode: string | null;
   gameRoomConnectionStatus: 'connecting' | 'connected' | 'error' | null;
   isRoomHost: boolean;
@@ -25,6 +28,8 @@ const MODE_LABELS: Record<GameMode, string> = {
 export function LobbyScreen({
   lobbyState,
   gameMode,
+  botDifficulty,
+  onBotDifficultyChange,
   gameRoomCode,
   gameRoomConnectionStatus,
   isRoomHost,
@@ -121,6 +126,24 @@ export function LobbyScreen({
           </label>
         ))}
       </fieldset>
+
+      {gameMode === 'versus-bot' && isRoomHost && (
+        <fieldset style={styles.modeSelector} data-testid="bot-difficulty">
+          <legend style={styles.label}>봇 난이도</legend>
+          {(Object.keys(BOT_DIFFICULTY_LABELS) as BotDifficulty[]).map((difficulty) => (
+            <label key={difficulty} style={styles.modeOption}>
+              <input
+                type="radio"
+                name="bot-difficulty"
+                value={difficulty}
+                checked={botDifficulty === difficulty}
+                onChange={() => onBotDifficultyChange(difficulty)}
+              />
+              {BOT_DIFFICULTY_LABELS[difficulty]}
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       {lobbyState && lobbyState.peers.length > 0 ? (
         <div style={styles.peerList} data-testid="peer-list">

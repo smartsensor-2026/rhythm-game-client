@@ -1,5 +1,5 @@
 import type { MatchState, PlayerGameState } from '../../../utils/GameProtocol';
-import type { GameCommand } from '../types';
+import type { BotDifficulty, GameCommand } from '../types';
 
 const WIDTH = 640;
 const WATER_Y = 452;
@@ -27,12 +27,71 @@ interface ShotCandidate extends ShotResult {
   score: number;
 }
 
-export function chooseBotTurnCommands(state: MatchState): GameCommand[] {
+// 난이도별 실수 정도
+//  - angleError / powerError: 가장 좋은 샷에서 벗어나는 정도 (표준편차)
+//  - wildChance: 아예 엉뚱하게 쏘는 확률
+//  - useItems: 아이템 사용 여부
+export const BOT_DIFFICULTY_SETTINGS: Record<
+  BotDifficulty,
+  { angleError: number; powerError: number; wildChance: number; useItems: boolean }
+> = {
+  easy: { angleError: 8, powerError: 12, wildChance: 0.3, useItems: false },
+  normal: { angleError: 3, powerError: 5, wildChance: 0.1, useItems: true },
+  hard: { angleError: 0, powerError: 0, wildChance: 0, useItems: true },
+};
+
+export const BOT_DIFFICULTY_LABELS: Record<BotDifficulty, string> = {
+  easy: '쉬움',
+  normal: '보통',
+  hard: '어려움',
+};
+
+// 평균 0, 표준편차 1인 난수 (Box-Muller)
+function gaussian(random: () => number): number {
+  const u = Math.max(random(), 1e-9);
+  const v = random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+// 봇이 쓸 아이템 명령 (먼저 먹은 것부터만 쓸 수 있으므로 앞에서부터 판단)
+function chooseItemCommands(shooter: PlayerGameState): GameCommand[] {
+  const commands: GameCommand[] = [];
+  let hp = shooter.hp;
+  for (const item of shooter.items ?? []) {
+    if (item === 'heal' && hp > 60) break; // 체력이 많으면 힐은 아껴 둔다
+    commands.push({ action: 'item' });
+    if (item === 'heal') hp = Math.min(100, hp + 40);
+  }
+  return commands;
+}
+
+export function chooseBotTurnCommands(
+  state: MatchState,
+  difficulty: BotDifficulty = 'hard',
+  random: () => number = Math.random
+): GameCommand[] {
   const shooter = state.players.P2;
   const target = state.players.P1;
+  const settings = BOT_DIFFICULTY_SETTINGS[difficulty];
   const coarseBest = findBestCandidate(state, shooter, target);
-  const best = refineCandidate(state, shooter, target, coarseBest);
-  const commands: GameCommand[] = [];
+  const exact = refineCandidate(state, shooter, target, coarseBest);
+  const best = { angle: exact.angle, power: exact.power };
+
+  if (random() < settings.wildChance) {
+    best.angle = Math.round(15 + random() * 60);
+    best.power = Math.round(40 + random() * 60);
+  } else {
+    best.angle = Math.round(best.angle + gaussian(random) * settings.angleError);
+    best.power = Math.round(best.power + gaussian(random) * settings.powerError);
+  }
+  best.angle = clamp(best.angle, -45, 90);
+  best.power = clamp(best.power, 0, MAX_POWER);
+
+  const commands: GameCommand[] = settings.useItems ? chooseItemCommands(shooter) : [];
 
   if (shooter.angle !== best.angle) {
     commands.push({
@@ -150,30 +209,33 @@ function simulateShot(
   let y = shooter.y + 4;
 
   for (let frame = 0; frame < MAX_PROJECTILE_FRAMES; frame++) {
+    // 보드(game_engine.py)와 똑같이 한 프레임을 잘게 나눠 검사한다.
+    // 나누지 않으면 얇은 공중 섬을 뚫고 지나간다고 잘못 계산해서 빗나갔다.
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(velocityX), Math.abs(velocityY)) / 2));
+    for (let step = 1; step <= steps; step++) {
+      const pointX = x + (velocityX * step) / steps;
+      const pointY = y + (velocityY * step) / steps;
+      const roundedX = Math.round(pointX);
+      if (roundedX < 0 || roundedX >= WIDTH || pointY >= WATER_Y) {
+        return { targetDamage: 0, selfDamage: 0 };
+      }
+      const impact = [roundedX, Math.round(pointY)] as const;
+      if (isDirectHit(pointX, pointY, target)) {
+        return {
+          targetDamage: MAX_DAMAGE,
+          selfDamage: blastDamage(shooter, impact[0], impact[1]),
+        };
+      }
+      if (isSolid(state.terrain[roundedX], pointY)) {
+        return {
+          targetDamage: blastDamage(target, impact[0], impact[1]),
+          selfDamage: blastDamage(shooter, impact[0], impact[1]),
+        };
+      }
+    }
     x += velocityX;
     y += velocityY;
     velocityY += GRAVITY;
-
-    if (x < 0 || x >= WIDTH || y >= WATER_Y) {
-      return { targetDamage: 0, selfDamage: 0 };
-    }
-
-    const terrainX = Math.max(0, Math.min(WIDTH - 1, Math.round(x)));
-    const impact = isDirectHit(x, y, target)
-      ? [Math.round(x), Math.round(y)] as const
-      : isSolid(state.terrain[terrainX], y)
-        ? [Math.round(x), Math.round(y)] as const
-        : null;
-
-    if (impact) {
-      const directHit = isDirectHit(x, y, target);
-      return {
-        targetDamage: directHit
-          ? MAX_DAMAGE
-          : blastDamage(target, impact[0], impact[1]),
-        selfDamage: blastDamage(shooter, impact[0], impact[1]),
-      };
-    }
   }
 
   return { targetDamage: 0, selfDamage: 0 };

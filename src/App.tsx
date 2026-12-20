@@ -18,7 +18,7 @@ import { ConnectionScreen } from './features/connection/ConnectionScreen';
 import { LobbyScreen } from './features/connection/LobbyScreen';
 import { GameScreen } from './features/game/GameScreen';
 import { useBotTurn } from './features/game/bot/useBotTurn';
-import type { GameCommand, GameMode, LobbyState } from './features/game/types';
+import type { BotDifficulty, GameCommand, GameMode, LobbyState } from './features/game/types';
 import { MonitoringScreen } from './features/monitoring/MonitoringScreen';
 import type { PacketLog } from './features/monitoring/types';
 
@@ -42,6 +42,18 @@ function randomLobbyCode() {
   return Array.from(values, (value) => LOBBY_CODE_ALPHABET[value % LOBBY_CODE_ALPHABET.length]).join('');
 }
 
+const BOT_DIFFICULTY_KEY = 'tank.botDifficulty';
+
+function loadBotDifficulty(): BotDifficulty {
+  try {
+    const saved = window.localStorage.getItem(BOT_DIFFICULTY_KEY);
+    if (saved === 'easy' || saved === 'normal' || saved === 'hard') return saved;
+  } catch {
+    // 저장소를 못 쓰는 환경이면 기본값
+  }
+  return 'normal';
+}
+
 function getApiError(payload: Record<string, unknown>, fallback: string) {
   return typeof payload.error === 'string' ? payload.error : fallback;
 }
@@ -50,6 +62,7 @@ export default function App() {
   const [roomInput, setRoomInput] = useState('');
   const [deviceRoomCode, setDeviceRoomCode] = useState<string | null>(null);
   const [gameMode, setGameMode] = useState<GameMode>('versus-player');
+  const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>(loadBotDifficulty);
   const [gameRoomCode, setGameRoomCode] = useState<string | null>(null);
   const [gameRoomConnectionStatus, setGameRoomConnectionStatus] = useState<
     'connecting' | 'connected' | 'error' | null
@@ -262,9 +275,19 @@ export default function App() {
     }
   }, [gameMode, matchState, send, status]);
 
+  const handleBotDifficultyChange = useCallback((difficulty: BotDifficulty) => {
+    setBotDifficulty(difficulty);
+    try {
+      window.localStorage.setItem(BOT_DIFFICULTY_KEY, difficulty);
+    } catch {
+      // 저장 실패는 무시 (이번 접속 동안만 유지)
+    }
+  }, []);
+
   useBotTurn({
     enabled: status === 'connected' && isRoomHost,
     gameMode,
+    difficulty: botDifficulty,
     matchState,
     lastGameEvent,
     sendCommand: sendGameCommand,
@@ -437,6 +460,8 @@ export default function App() {
         <LobbyScreen
           lobbyState={lobbyState}
           gameMode={gameMode}
+          botDifficulty={botDifficulty}
+          onBotDifficultyChange={handleBotDifficultyChange}
           gameRoomCode={gameRoomCode}
           gameRoomConnectionStatus={gameRoomConnectionStatus}
           isRoomHost={isRoomHost}
@@ -451,6 +476,7 @@ export default function App() {
       ) : matchState ? (
         <GameScreen
           gameMode={gameMode}
+          botDifficulty={botDifficulty}
           matchState={matchState}
           lastGameEvent={lastGameEvent}
           gameError={gameError}

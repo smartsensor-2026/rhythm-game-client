@@ -1,13 +1,16 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { GameEvent, MatchState, PlayerId } from '../../utils/GameProtocol';
-import type { GameCommand, GameMode } from './types';
+import type { BotDifficulty, GameCommand, GameMode } from './types';
+import { BOT_DIFFICULTY_LABELS } from './bot/strategy';
 import { GameCanvas } from './GameCanvas';
 import { PlayerStatusCard } from './PlayerStatusCard';
-import { shotDurationMs } from './timing';
+import { ITEM_INFO } from './items';
+import { impactDelayMs, shotDurationMs } from './timing';
 
 interface GameScreenProps {
   gameMode: GameMode;
+  botDifficulty: BotDifficulty;
   matchState: MatchState;
   lastGameEvent: GameEvent | null;
   gameError: string | null;
@@ -15,14 +18,65 @@ interface GameScreenProps {
   sendCommand: (command: GameCommand) => boolean;
 }
 
+function describeEvent(event: GameEvent): string {
+  switch (event.type) {
+    case 'shot_resolved': {
+      let text = `${event.actor} 발사 · ${event.impact_type === 'out_of_bounds' ? '빗나감' : '충돌'}`;
+      if (event.boosted) text += ' · 🚀 증강탄';
+      if (event.shielded?.length) text += ` · 🛡️ ${event.shielded.join(', ')} 방패로 막음`;
+      if (event.supply_drop) text += ` · ✈️ 보급 투하 (${ITEM_INFO[event.supply_drop.item].name})`;
+      return text;
+    }
+    case 'item_used':
+      return `${event.actor} 아이템 사용: ${ITEM_INFO[event.item].icon} ${ITEM_INFO[event.item].name}`;
+    case 'moved':
+      // 'P1 행동: moved' 형식은 e2e 테스트가 확인한다
+      return event.picked?.length
+        ? `${event.actor} 행동: moved · 획득 ${event.picked.map((item) => `${ITEM_INFO[item].icon} ${ITEM_INFO[item].name}`).join(', ')}`
+        : `${event.actor} 행동: moved`;
+    default:
+      return `${event.actor} 행동: ${event.type}`;
+  }
+}
+
 export function GameScreen({
   gameMode,
+  botDifficulty,
   matchState,
   lastGameEvent,
   gameError,
   onDisconnect,
   sendCommand,
 }: GameScreenProps) {
+  // 보드는 발사하는 순간 결과(데미지·승패)를 다 계산해서 보내므로,
+  // 포탄이 실제로 닿을 때까지는 발사 직전 상태를 화면(체력, 턴, 승패)에 보여 준다.
+  const [tracked, setTracked] = useState({
+    state: matchState,
+    event: lastGameEvent,
+    beforeShot: matchState,
+  });
+  if (tracked.state !== matchState || tracked.event !== lastGameEvent) {
+    const isNewShot =
+      lastGameEvent?.type === 'shot_resolved' && lastGameEvent !== tracked.event;
+    setTracked({
+      state: matchState,
+      event: lastGameEvent,
+      beforeShot: isNewShot ? tracked.state : matchState,
+    });
+  }
+  const [revealedShot, setRevealedShot] = useState<GameEvent | null>(null);
+  useEffect(() => {
+    if (lastGameEvent?.type !== 'shot_resolved') return;
+    const timer = window.setTimeout(
+      () => setRevealedShot(lastGameEvent),
+      impactDelayMs(lastGameEvent)
+    );
+    return () => window.clearTimeout(timer);
+  }, [lastGameEvent]);
+  const shellFlying =
+    lastGameEvent?.type === 'shot_resolved' && revealedShot !== lastGameEvent;
+  const shownState = shellFlying ? tracked.beforeShot : matchState;
+
   const matchRef = useRef(matchState);
   useEffect(() => {
     matchRef.current = matchState;
@@ -60,7 +114,7 @@ export function GameScreen({
         return;
       }
       sendCommand(command);
-      if (command.action !== 'fire' && command.action !== 'restart') {
+      if (command.action !== 'fire' && command.action !== 'restart' && command.action !== 'item') {
         held.set(event.code, window.setInterval(() => sendCommand(command), REPEAT_MS));
       }
     };
@@ -84,27 +138,33 @@ export function GameScreen({
         <p
           style={{
             ...styles.matchStatus,
-            color: matchState.status === 'game_over' ? '#86efac' : '#f8fafc',
+            color: shownState.status === 'game_over' ? '#86efac' : '#f8fafc',
           }}
           data-testid="match-status"
           aria-live="polite"
         >
-          {matchState.status === 'game_over'
-            ? matchState.draw
+          {shownState.status === 'game_over'
+            ? shownState.draw
               ? '무승부'
-              : `${matchState.winner} 승리`
-            : `턴 ${matchState.turn} · ${matchState.active_player} 차례`}
+              : `${shownState.winner} 승리`
+            : `턴 ${shownState.turn} · ${shownState.active_player} 차례`}
         </p>
+        {shownState.status === 'player_turn' && shownState.next_supply_turn != null && (
+          <p style={styles.supplyHint} data-testid="next-supply">
+            ✈️ 다음 보급까지 {shownState.next_supply_turn - shownState.turn}턴
+            {shownState.crates?.length ? ` · 맵에 상자 ${shownState.crates.length}개` : ''}
+          </p>
+        )}
         <GameCanvas
           matchState={matchState}
           lastGameEvent={lastGameEvent}
         />
         <div style={styles.playersGrid}>
           {(['P1', 'P2'] as const).map((playerId: PlayerId) => {
-            const playerState = matchState.players[playerId];
+            const playerState = shownState.players[playerId];
             const isActive =
-              matchState.status === 'player_turn' &&
-              matchState.active_player === playerId;
+              shownState.status === 'player_turn' &&
+              shownState.active_player === playerId;
             return (
               <PlayerStatusCard
                 key={playerId}
@@ -112,23 +172,24 @@ export function GameScreen({
                 playerState={playerState}
                 isActive={isActive}
                 isBot={gameMode === 'versus-bot' && playerId === 'P2'}
+                botLabel={BOT_DIFFICULTY_LABELS[botDifficulty]}
               />
             );
           })}
         </div>
         {lastGameEvent && (
           <p data-testid="last-shot" style={styles.lastShot}>
-            {lastGameEvent.type === 'shot_resolved'
-              ? `${lastGameEvent.actor} 발사 · ${lastGameEvent.impact_type === 'out_of_bounds' ? '빗나감' : '충돌'}`
-              : `${lastGameEvent.actor} 행동: ${lastGameEvent.type}`}
+            {shellFlying && lastGameEvent.type === 'shot_resolved'
+              ? `${lastGameEvent.actor} 포탄 비행 중...`
+              : describeEvent(lastGameEvent)}
           </p>
         )}
         {gameError && <p role="alert" style={styles.error}>{gameError}</p>}
-        <p style={styles.controlHint}>키보드: A/D 이동 · W/S 각도 · Q/E 세기 · J 점프 · Space 발사 · R 다시 하기</p>
+        <p style={styles.controlHint}>키보드: A/D 이동 · W/S 각도 · Q/E 세기 · J 점프 · F 아이템 · Space 발사 · R 다시 하기</p>
         <p style={styles.controlHint}>
           {gameMode === 'versus-bot'
-            ? 'P2는 봇이 조작합니다 · 조이스틱 X: 이동 · 조이스틱 Y: 조준 · 엔코더 회전: 세기 · D3: 점프 · 엔코더 누름: 발사'
-            : '조이스틱 X: 이동 · 조이스틱 Y: 조준 · 엔코더 회전: 세기 · D3: 점프 · 엔코더 누름: 발사'}
+            ? 'P2는 봇이 조작합니다 · 조이스틱 X: 이동 · 조이스틱 Y: 조준 · 조이스틱 누름: 아이템 · 엔코더 회전: 세기 · D3: 점프 · 엔코더 누름: 발사'
+            : '조이스틱 X: 이동 · 조이스틱 Y: 조준 · 조이스틱 누름: 아이템 · 엔코더 회전: 세기 · D3: 점프 · 엔코더 누름: 발사'}
         </p>
       </section>
       <div style={styles.controls}>
@@ -159,6 +220,7 @@ const KEY_COMMANDS: Record<string, GameCommand> = {
   KeyE: { action: 'power', delta: 5 },
   KeyQ: { action: 'power', delta: -5 },
   KeyJ: { action: 'jump', direction: 1 },
+  KeyF: { action: 'item' },
   Space: { action: 'fire' },
   KeyR: { action: 'restart' },
 };
@@ -181,6 +243,7 @@ const styles: Record<string, CSSProperties> = {
     gap: '12px',
   },
   lastShot: { color: '#cbd5e1', fontSize: '14px' },
+  supplyHint: { margin: 0, color: '#fbbf24', fontSize: '13px', fontWeight: 700 },
   error: { color: '#f87171', fontSize: '13px', margin: 0 },
   controlHint: { color: '#94a3b8', fontSize: '12px' },
   controls: { display: 'flex', gap: '8px' },

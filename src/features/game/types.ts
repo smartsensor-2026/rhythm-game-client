@@ -4,7 +4,10 @@ export type GameCommand =
   | { action: 'move' | 'jump'; direction: -1 | 1 }
   | { action: 'aim' | 'power'; delta: number }
   | { action: 'fire' }
+  | { action: 'item' }
   | { action: 'restart' };
+
+export type BotDifficulty = 'easy' | 'normal' | 'hard';
 
 export type PeerKind = 'arduino' | 'browser';
 export type PeerRole = 'P1' | 'P2' | 'spectator';
